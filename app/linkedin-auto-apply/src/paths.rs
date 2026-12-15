@@ -96,6 +96,26 @@ pub fn ensure_dirs() -> Result<()> {
     Ok(())
 }
 
+/// Regista um erro do navegador em `debug/` para diagnóstico posterior.
+pub fn write_debug_log(name: &str, text: &str) {
+    use std::io::Write;
+    let path = debug_dir().join(name);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(
+            file,
+            "[{}] {text}",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        );
+    }
+}
+
 /// Abre a pasta no gestor de ficheiros do sistema (Explorer no Windows).
 pub fn open_folder(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path).with_context(|| format!("criando {}", path.display()))?;

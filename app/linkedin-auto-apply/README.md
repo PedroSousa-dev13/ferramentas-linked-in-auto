@@ -91,15 +91,15 @@ Criar um zip de distribuição (executável + README + ficheiros de exemplo):
 
 ```powershell
 ./scripts/package.ps1
-# resultado: dist\linkedin-auto-apply-v0.1.3-windows-x64.zip
+# resultado: dist\linkedin-auto-apply-v0.1.4-windows-x64.zip
 ```
 
 Criar o instalador Windows (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php),
 com `ISCC.exe` no PATH ou em `C:\Program Files (x86)\Inno Setup 6`):
 
 ```powershell
-iscc /DMyAppVersion=0.1.3 installer\linkedin-auto-apply.iss
-# resultado: dist\LinkedInAutoApply-Setup-0.1.3.exe
+iscc /DMyAppVersion=0.1.4 installer\linkedin-auto-apply.iss
+# resultado: dist\LinkedInAutoApply-Setup-0.1.4.exe
 ```
 
 O instalador é por-utilizador (não pede admin), instala em
@@ -295,7 +295,7 @@ cargo build --release
 cargo fmt
 ./scripts/make-icon.ps1     # regenera assets/icon.ico, icon.png e icon-64.png
 ./scripts/package.ps1       # zip de release
-iscc /DMyAppVersion=0.1.3 installer\linkedin-auto-apply.iss  # instalador
+iscc /DMyAppVersion=0.1.4 installer\linkedin-auto-apply.iss  # instalador
 ```
 
 CI: `.github/workflows/ci.yml` **na raiz do repositório** (Windows: build de
@@ -369,4 +369,5 @@ anexa CV se necessário → **Submit** (se `dry_run: false`) → CSV → delay.
 | Perfil bloqueado / browser não abre | Feche processos `chrome`/`msedge` antigos ou apague `chrome-profile/SingletonLock`. |
 | Nenhuma vaga processada | País sem pesquisas correspondentes, palavras-chave vazias ou modo manual sem URLs do país. A validação indica o motivo. |
 | `NEEDS_ANSWERS` repetido | Responda na aba **Pendentes** ou ajuste os `match` em **Respostas**. |
+| Erro ao abrir o navegador / junction | Fecha **todas** as janelas do browser e tenta novamente. O erro completo fica em `%LOCALAPPDATA%\LinkedInAutoApply\debug\browser-error.txt`. |
 | Login perdido | O perfil com sessão expirou; abre o browser normal e faz login uma vez, ou desativa "Reutilizar sessão guardada" e usa o perfil dedicado. |

@@ -91,6 +91,54 @@ fn same_path(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
+/// Verdadeiro se já existir uma instância do mesmo navegador em execução.
+/// Um `user-data-dir` só pode ser usado por uma instância de cada vez.
+#[cfg(windows)]
+fn browser_already_running(exe: &Path) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let Some(name) = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+    else {
+        return false;
+    };
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snapshot, &mut entry).is_ok();
+        let mut found = false;
+        while ok {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let current = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+            if current == name {
+                found = true;
+                break;
+            }
+            ok = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn browser_already_running(_exe: &Path) -> bool {
+    false
+}
+
 /// Chromium 136+ (Brave incluído) ignora `--remote-debugging-port` quando o
 /// `--user-data-dir` é o perfil padrão — exactamente o caso de "usar os meus
 /// logins". Solução: abrir o MESMO perfil através de uma junction do Windows,
@@ -111,16 +159,25 @@ fn debug_compatible_profile(udd: &Path, exe: &str) -> Result<PathBuf> {
         std::fs::create_dir_all(parent).with_context(|| format!("criando {}", parent.display()))?;
     }
 
-    // Já aponta para o perfil certo?
-    if let Ok(target) = std::fs::canonicalize(&link) {
-        if same_path(
-            &target,
-            &std::fs::canonicalize(udd).unwrap_or_else(|_| udd.to_path_buf()),
-        ) {
+    match std::fs::canonicalize(&link) {
+        Ok(target)
+            if same_path(
+                &target,
+                &std::fs::canonicalize(udd).unwrap_or_else(|_| udd.to_path_buf()),
+            ) =>
+        {
             return Ok(link);
         }
-        // Remove só a junction, nunca o conteúdo do perfil real.
-        let _ = std::fs::remove_dir(&link);
+        Ok(_) => {
+            // Junction antiga aponta para outro perfil: remove só a ligação.
+            let _ = std::fs::remove_dir(&link);
+        }
+        Err(_) if link.exists() => {
+            // Não foi possível canonicalizar (perfil em uso): usa a ligação
+            // existente em vez de a apagar e tentar recriar.
+            return Ok(link);
+        }
+        Err(_) => {}
     }
 
     let out = std::process::Command::new("cmd")
@@ -130,11 +187,21 @@ fn debug_compatible_profile(udd: &Path, exe: &str) -> Result<PathBuf> {
         .output()
         .context("criando junction para o perfil real")?;
     if !link.exists() {
+        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        crate::paths::write_debug_log(
+            "browser-error.txt",
+            &format!(
+                "junction {} -> {}: {}",
+                link.display(),
+                udd.display(),
+                detail
+            ),
+        );
         bail!(
             "não foi possível ligar {} a {}: {}",
             link.display(),
             udd.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            detail
         );
     }
     Ok(link)
@@ -208,6 +275,12 @@ fn kill_tree(child: &mut Child) {
 /// O `Child` é devolvido para que o app possa encerrar o processo no fim.
 fn launch_and_discover(config: &Config, locale: &str) -> Result<(String, Child)> {
     let exe = detect_browser(&config.browser_path)?;
+    if config.use_browser_session && browser_already_running(Path::new(&exe)) {
+        bail!(
+            "o navegador já está a correr com este perfil. Feche TODAS as janelas do browser \
+             (ou desative 'Reutilizar sessão guardada' para usar o perfil dedicado) e tente novamente."
+        );
+    }
     // Por omissão abre o perfil com os logins do utilizador. Se não for
     // detetado (browser customizado ou perfil ainda não criado), usa o
     // `user_data_dir` configurado — tipicamente o perfil dedicado da app.
@@ -302,10 +375,18 @@ fn discover_existing(port: u16) -> Result<String> {
 /// `locale` é aplicado via `--lang`/`--accept-lang` quando o app abre o browser.
 pub async fn start_browser(config: &Config, locale: &str) -> Result<BrowserSession> {
     let (ws_url, child, launched) = if config.launch_browser {
-        let (url, child) = launch_and_discover(config, locale)?;
+        let launched = launch_and_discover(config, locale);
+        if let Err(ref error) = launched {
+            crate::paths::write_debug_log("browser-error.txt", &format!("{error:#}"));
+        }
+        let (url, child) = launched?;
         (url, Some(child), true)
     } else {
-        (discover_existing(config.cdp_port)?, None, false)
+        let found = discover_existing(config.cdp_port);
+        if let Err(ref error) = found {
+            crate::paths::write_debug_log("browser-error.txt", &format!("{error:#}"));
+        }
+        (found?, None, false)
     };
 
     let (browser, mut handler) = Browser::connect(ws_url)
