@@ -37,6 +37,8 @@ com um navegador real controlado por CDP (Chrome DevTools Protocol).
   (**Candidatada**, **Pendente**, **Falhou**, **Eliminar**) e editor de
   respostas com contador de 300 caracteres e variáveis `{{first_name}}`,
   `{{phone}}`, etc.
+- **Janela maximizada com bordas** ao abrir (não é fullscreen sem molduras);
+  o executável release é GUI (não abre janela de terminal).
 - **Tema claro e escuro**: botão de tema no header (lua/sol) alterna na hora e
   guarda a escolha em `config.json` (`theme: "light" | "dark"`).
 - **Nítido em 4K**: o executável leva um manifest Windows com DPI awareness
@@ -84,15 +86,15 @@ Criar um zip de distribuição (executável + README + ficheiros de exemplo):
 
 ```powershell
 ./scripts/package.ps1
-# resultado: dist\linkedin-auto-apply-v0.1.0-windows-x64.zip
+# resultado: dist\linkedin-auto-apply-v0.1.1-windows-x64.zip
 ```
 
 Criar o instalador Windows (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php),
 com `ISCC.exe` no PATH ou em `C:\Program Files (x86)\Inno Setup 6`):
 
 ```powershell
-iscc /DMyAppVersion=0.1.0 installer\linkedin-auto-apply.iss
-# resultado: dist\LinkedInAutoApply-Setup-0.1.0.exe
+iscc /DMyAppVersion=0.1.1 installer\linkedin-auto-apply.iss
+# resultado: dist\LinkedInAutoApply-Setup-0.1.1.exe
 ```
 
 O instalador é por-utilizador (não pede admin), instala em
@@ -219,7 +221,9 @@ fechado antes de arrancar a app e é fechado no fim da execução.
 
 ## CV (PDF)
 
-- O botão **Anexar PDF** abre o seletor nativo do Windows.
+- O botão **Anexar PDF** abre o seletor nativo do Windows (Common Item Dialog,
+  `IFileOpenDialog` — não a API legada `GetOpenFileNameW`, que crashava com
+  extensões shell modernas).
 - O ficheiro tem de existir, ser `.pdf` e não estar vazio; caso contrário a
   validação bloqueia o arranque.
 - No formulário, o upload é feito por CDP sobre o `input[type=file]`; se o
@@ -274,12 +278,12 @@ candidatada numa execução normal posterior.
 
 ```powershell
 cargo build                 # debug
-cargo test                  # 88 testes unitários + 10 de integração (98)
+cargo test                  # 86 testes unitários + 10 de integração (96)
 cargo build --release
 cargo fmt
 ./scripts/make-icon.ps1     # regenera assets/icon.ico, icon.png e icon-64.png
 ./scripts/package.ps1       # zip de release
-iscc /DMyAppVersion=0.1.0 installer\linkedin-auto-apply.iss  # instalador
+iscc /DMyAppVersion=0.1.1 installer\linkedin-auto-apply.iss  # instalador
 ```
 
 CI: `.github/workflows/ci.yml` **na raiz do repositório** (Windows: build de

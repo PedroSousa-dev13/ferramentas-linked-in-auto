@@ -1,68 +1,88 @@
-//! Seletor nativo de ficheiros (PDF) sem dependências que rebentem os testes.
+//! Seletor nativo de ficheiros (PDF) com o diálogo moderno do Windows.
 //!
-//! O `rfd` 0.10 (via `windows` 0.37) provoca `STATUS_ACCESS_VIOLATION` em
-//! qualquer binário de teste que o linke neste ambiente, por isso usamos
-//! diretamente a API clássica `GetOpenFileNameW` do Windows.
+//! Usa o **Common Item Dialog** (`IFileOpenDialog`) em vez da API legada
+//! `GetOpenFileNameW` (comdlg32): o diálogo antigo carrega a vista shell
+//! clássica e causava crashes (`0xc0000005`) com extensões shell modernas e
+//! DPI awareness `PerMonitorV2`. O Common Item Dialog é o recomendado desde o
+//! Windows Vista e é estável em ecrãs de DPI alto.
 
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
-        OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
     };
 
-    const FILTER_TEXT: &str = "Documentos PDF (*.pdf)\0*.pdf\0Todos os ficheiros (*.*)\0*.*\0\0";
-    const TITLE_TEXT: &str = "Escolher currículo (PDF)";
-
-    const PDF_EXT: &[u16] = &[b'p' as u16, b'd' as u16, b'f' as u16, 0];
-
-    fn utf16z(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    /// Converte o buffer devolvido pela API (UTF-16 terminado em NUL).
-    pub(super) fn buffer_to_path(buf: &[u16]) -> Option<PathBuf> {
-        let end = buf.iter().position(|c| *c == 0)?;
-        if end == 0 {
-            return None;
-        }
-        Some(PathBuf::from(String::from_utf16_lossy(&buf[..end])))
-    }
-
     pub fn pick_pdf(current: Option<&Path>) -> Option<PathBuf> {
-        let mut file = vec![0u16; 1024];
-        let initial_dir = current
-            .filter(|p| p.is_file())
-            .and_then(|p| p.parent())
-            .map(|p| utf16z(&p.to_string_lossy()));
-        let title = utf16z(TITLE_TEXT);
-        let filter = utf16z(FILTER_TEXT);
-
-        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-        ofn.lpstrFilter = filter.as_ptr();
-        ofn.nFilterIndex = 1;
-        ofn.lpstrFile = file.as_mut_ptr();
-        ofn.nMaxFile = file.len() as u32;
-        ofn.lpstrTitle = title.as_ptr();
-        ofn.lpstrDefExt = PDF_EXT.as_ptr();
-        if let Some(dir) = initial_dir.as_ref() {
-            ofn.lpstrInitialDir = dir.as_ptr();
+        // O diálogo usa COM: inicializa STA nesta thread. Se já estiver
+        // inicializada noutro modelo, `RPC_E_CHANGED_MODE` não é fatal — o
+        // diálogo continua a funcionar e não fazemos `CoUninitialize`.
+        let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let initialized = init.is_ok();
+        let picked = unsafe { pick_inner(current) };
+        if initialized {
+            unsafe { CoUninitialize() };
         }
-        ofn.Flags = OFN_EXPLORER
-            | OFN_FILEMUSTEXIST
-            | OFN_PATHMUSTEXIST
-            | OFN_NOCHANGEDIR
-            | OFN_HIDEREADONLY;
+        picked
+    }
 
-        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
-        if ok == 0 {
-            return None;
+    unsafe fn pick_inner(current: Option<&Path>) -> Option<PathBuf> {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+
+        if let Ok(options) = dialog.GetOptions() {
+            let _ = dialog
+                .SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
         }
-        buffer_to_path(&file)
+
+        let title = HSTRING::from("Escolher currículo (PDF)");
+        let _ = dialog.SetTitle(&title);
+
+        let pdf_name = HSTRING::from("Documentos PDF (*.pdf)");
+        let pdf_spec = HSTRING::from("*.pdf");
+        let all_name = HSTRING::from("Todos os ficheiros (*.*)");
+        let all_spec = HSTRING::from("*.*");
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: PCWSTR(pdf_name.as_ptr()),
+                pszSpec: PCWSTR(pdf_spec.as_ptr()),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: PCWSTR(all_name.as_ptr()),
+                pszSpec: PCWSTR(all_spec.as_ptr()),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        let _ = dialog.SetFileTypeIndex(1);
+        let ext = HSTRING::from("pdf");
+        let _ = dialog.SetDefaultExtension(&ext);
+
+        // Abre na pasta do CV atual, se existir.
+        if let Some(dir) = current.filter(|p| p.is_file()).and_then(|p| p.parent()) {
+            let dir = HSTRING::from(dir.to_string_lossy().as_ref());
+            if let Ok(folder) =
+                SHCreateItemFromParsingName::<&HSTRING, Option<&IBindCtx>, IShellItem>(&dir, None)
+            {
+                let _ = dialog.SetFolder(&folder);
+            }
+        }
+
+        // Cancelar devolve erro (HRESULT_FROM_WIN32(ERROR_CANCELLED)).
+        dialog.Show(None).ok()?;
+        let item: IShellItem = dialog.GetResult().ok()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = raw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+        path
     }
 }
 
@@ -80,26 +100,4 @@ mod imp {
 /// `current` é usado apenas para abrir o diálogo na pasta do CV atual.
 pub fn pick_pdf(current: Option<&Path>) -> Option<PathBuf> {
     imp::pick_pdf(current)
-}
-
-#[cfg(test)]
-mod tests {
-    #[cfg(windows)]
-    #[test]
-    fn buffer_decodes_until_nul() {
-        let mut buf = Vec::new();
-        for c in "C:\\docs\\cv.pdf".encode_utf16() {
-            buf.push(c);
-        }
-        buf.push(0);
-        buf.extend_from_slice(&[b'x' as u16, 0]);
-        let path = super::imp::buffer_to_path(&buf).expect("path");
-        assert_eq!(path.display().to_string(), "C:\\docs\\cv.pdf");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn empty_buffer_is_none() {
-        assert!(super::imp::buffer_to_path(&[0, 0]).is_none());
-    }
 }
