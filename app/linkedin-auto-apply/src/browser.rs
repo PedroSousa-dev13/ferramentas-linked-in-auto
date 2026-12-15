@@ -51,15 +51,10 @@ pub fn detect_browser(configured: &str) -> Result<String> {
     bail!("Nenhum Chromium (Chrome/Edge/Brave) encontrado. Ajuste browser_path no config.json")
 }
 
+/// Resolve um caminho configurado (`user_data_dir`): absoluto fica igual,
+/// relativo resolve contra a pasta de dados da app.
 fn abs_path(p: &str) -> PathBuf {
-    let path = PathBuf::from(p);
-    if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
-    }
+    crate::paths::resolve(p)
 }
 
 /// Perfil padrão (o que tem os logins do utilizador) de cada navegador suportado.
@@ -474,13 +469,14 @@ pub async fn screenshot(page: &Page, prefix: &str) -> Result<()> {
     let resp = page.execute(CaptureScreenshotParams::default()).await?;
     let data: String = resp.data.clone().into();
     let bytes = STANDARD.decode(data)?;
-    std::fs::create_dir_all("debug")?;
-    let name = format!(
-        "debug/{}-{}.png",
+    let dir = crate::paths::debug_dir();
+    std::fs::create_dir_all(&dir)?;
+    let name = dir.join(format!(
+        "{}-{}.png",
         prefix,
         chrono::Local::now().format("%Y%m%d-%H%M%S")
-    );
+    ));
     std::fs::write(&name, bytes)?;
-    println!("📸 screenshot salvo em {name}");
+    println!("📸 screenshot salvo em {}", name.display());
     Ok(())
 }

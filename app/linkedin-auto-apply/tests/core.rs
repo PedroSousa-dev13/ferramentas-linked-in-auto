@@ -260,7 +260,7 @@ fn invalid_config_is_preserved_and_reported() {
     let path = dir.join("config.json");
     std::fs::write(&path, "{ isto não é json }").unwrap();
 
-    let (cfg, report) = persist::load_json_report::<Config>(&path.to_string_lossy());
+    let (cfg, report) = persist::load_json_report::<Config>(&path);
     assert_eq!(cfg.country, "");
     assert!(report.is_some());
     assert!(!path.exists());

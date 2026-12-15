@@ -64,6 +64,9 @@ pub struct Config {
     /// Idioma selecionado para a interface/fluxo (ex.: "Português", "English").
     #[serde(default)]
     pub language: String,
+    /// Tema da interface: "light" (padrão) ou "dark".
+    #[serde(default)]
+    pub theme: String,
     /// País selecionado para filtrar candidaturas/pesquisas (ex.: "Portugal").
     #[serde(default)]
     pub country: String,
@@ -102,6 +105,7 @@ impl Default for Config {
             resume_path: String::new(),
             application_interval_ms: 900_000,
             language: String::new(),
+            theme: "light".into(),
             country: String::new(),
             city: String::new(),
             postal_code: String::new(),

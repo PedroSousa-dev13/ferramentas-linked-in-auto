@@ -343,7 +343,7 @@ pub fn export_day(records: &[LogRecord], day: &str, json: bool, log_path: &str) 
         }
         writer.into_inner().context("gerando relatório CSV")?
     };
-    crate::persist::write_atomic(&path.to_string_lossy(), &bytes)?;
+    crate::persist::write_atomic(&path, &bytes)?;
     Ok(path)
 }
 

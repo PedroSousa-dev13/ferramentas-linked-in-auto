@@ -1,7 +1,16 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Gera assets/icon.ico (tile escuro + check azul/branco) para o executável.
+    Gera o ícone da app: tile azul (#0A66C2, cantos redondos ~22%) com uma
+    mala branca e um visto vazado na cor do tile.
+
+.DESCRIPTION
+    Escreve três ficheiros na pasta do -OutFile:
+      - <OutFile> (padrão assets\icon.ico) com 16, 24, 32, 48, 64, 128 e 256 px
+      - icon.png (512 px)
+      - icon-64.png (64 px, usado na janela/barra de tarefas via with_icon)
+
+    Não usa o logótipo "in" do LinkedIn (marca registada).
 
 .EXAMPLE
     ./scripts/make-icon.ps1
@@ -13,9 +22,13 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
+$TileColor = [System.Drawing.Color]::FromArgb(255, 0x0A, 0x66, 0xC2)
+$SymbolColor = [System.Drawing.Color]::White
+
 function Add-RoundedRect {
     param($Path, [single]$X, [single]$Y, [single]$W, [single]$H, [single]$R)
-    $d = $R * 2
+    $r = [math]::Min($R, [math]::Min($W, $H) / 2.0)
+    $d = $r * 2
     $Path.AddArc($X, $Y, $d, $d, 180, 90)
     $Path.AddArc($X + $W - $d, $Y, $d, $d, 270, 90)
     $Path.AddArc($X + $W - $d, $Y + $H - $d, $d, $d, 0, 90)
@@ -34,29 +47,46 @@ function New-IconBitmap {
 
     $s = [single]$Size
     $inset = [single]($Size * 0.03)
-    $radius = [single]($Size * 0.22)
+    $tileSide = $s - 2 * $inset
+    $tileRadius = [single]($tileSide * 0.22)
 
+    # Tile azul de cantos redondos.
     $tile = New-Object System.Drawing.Drawing2D.GraphicsPath
-    Add-RoundedRect $tile $inset $inset ($s - 2 * $inset) ($s - 2 * $inset) $radius
-    $bgBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 11, 18, 32))
-    $g.FillPath($bgBrush, $tile)
+    Add-RoundedRect $tile $inset $inset $tileSide $tileSide $tileRadius
+    $tileBrush = New-Object System.Drawing.SolidBrush($TileColor)
+    $g.FillPath($tileBrush, $tile)
+    $tileBrush.Dispose()
 
-    $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 10, 102, 194), [single][math]::Max(1.0, $Size * 0.035))
-    $g.DrawPath($borderPen, $tile)
+    # Asa da mala (contorno branco por trás do corpo).
+    $handlePenWidth = [single][math]::Max(1.15, $s * 0.075)
+    $handlePen = New-Object System.Drawing.Pen($SymbolColor, $handlePenWidth)
+    $handlePen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+    $handle = New-Object System.Drawing.Drawing2D.GraphicsPath
+    Add-RoundedRect $handle ([single]($s * 0.365)) ([single]($s * 0.235)) ([single]($s * 0.27)) ([single]($s * 0.20)) ([single]($s * 0.055))
+    $g.DrawPath($handlePen, $handle)
+    $handle.Dispose()
+    $handlePen.Dispose()
 
-    $checkPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 226, 232, 240), [single][math]::Max(1.6, $Size * 0.105))
+    # Corpo da mala (branco sólido).
+    $body = New-Object System.Drawing.Drawing2D.GraphicsPath
+    Add-RoundedRect $body ([single]($s * 0.19)) ([single]($s * 0.38)) ([single]($s * 0.62)) ([single]($s * 0.42)) ([single]($s * 0.095))
+    $symbolBrush = New-Object System.Drawing.SolidBrush($SymbolColor)
+    $g.FillPath($symbolBrush, $body)
+    $body.Dispose()
+    $symbolBrush.Dispose()
+
+    # Visto vazado na cor do tile, dentro do corpo.
+    $checkPenWidth = [single][math]::Max(1.15, $s * 0.075)
+    $checkPen = New-Object System.Drawing.Pen($TileColor, $checkPenWidth)
     $checkPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
     $checkPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
     $checkPen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
     $points = @(
-        (New-Object System.Drawing.PointF([single]($Size * 0.28), [single]($Size * 0.52))),
-        (New-Object System.Drawing.PointF([single]($Size * 0.44), [single]($Size * 0.68))),
-        (New-Object System.Drawing.PointF([single]($Size * 0.74), [single]($Size * 0.34)))
+        (New-Object System.Drawing.PointF([single]($s * 0.355), [single]($s * 0.600))),
+        (New-Object System.Drawing.PointF([single]($s * 0.455), [single]($s * 0.700))),
+        (New-Object System.Drawing.PointF([single]($s * 0.640), [single]($s * 0.505)))
     )
     $g.DrawLines($checkPen, $points)
-
-    $bgBrush.Dispose()
-    $borderPen.Dispose()
     $checkPen.Dispose()
     $tile.Dispose()
     $g.Dispose()
@@ -64,21 +94,35 @@ function New-IconBitmap {
     return $bmp
 }
 
-$sizes = @(16, 24, 32, 48, 64, 128, 256)
-$images = @()
-
-foreach ($size in $sizes) {
-    $bmp = New-IconBitmap -Size $size
+function Get-PngBytes {
+    param([int]$Size)
+    $bmp = New-IconBitmap -Size $Size
     $ms = New-Object System.IO.MemoryStream
     $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
-    $images += [pscustomobject]@{ Size = $size; Bytes = $ms.ToArray() }
+    $bytes = $ms.ToArray()
     $ms.Dispose()
+    return ,$bytes
 }
 
 $dir = Split-Path -Parent $OutFile
 if ($dir -and -not (Test-Path $dir)) {
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
+}
+
+# 1. PNGs para a janela (with_icon) e uso geral.
+$icon512 = Get-PngBytes -Size 512
+$icon64 = Get-PngBytes -Size 64
+$png512 = Join-Path $dir 'icon.png'
+$png64 = Join-Path $dir 'icon-64.png'
+[System.IO.File]::WriteAllBytes($png512, $icon512)
+[System.IO.File]::WriteAllBytes($png64, $icon64)
+
+# 2. ICO multi-resolução (frames PNG, suportado desde o Windows Vista).
+$sizes = @(16, 24, 32, 48, 64, 128, 256)
+$images = @()
+foreach ($size in $sizes) {
+    $images += [pscustomobject]@{ Size = $size; Bytes = (Get-PngBytes -Size $size) }
 }
 
 $stream = New-Object System.IO.MemoryStream
@@ -109,3 +153,5 @@ $writer.Dispose()
 $stream.Dispose()
 
 Write-Host "Ícone criado: $OutFile"
+Write-Host "PNG 512 criado: $png512"
+Write-Host "PNG 64 criado: $png64"

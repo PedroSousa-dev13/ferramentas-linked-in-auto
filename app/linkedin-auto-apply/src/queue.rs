@@ -54,12 +54,12 @@ impl QueueStatus {
     /// Cor semântica do badge (o tema é mono, o acento é funcional).
     pub fn color(self) -> Color32 {
         match self {
-            Self::Sent => t::SUCCESS,
-            Self::DryRun => t::PRIMARY_HOVER,
-            Self::Listed => t::MUTED,
-            Self::NeedsAnswers => t::WARNING,
-            Self::Skipped => t::MUTED,
-            Self::Failed => t::DANGER,
+            Self::Sent => t::SUCCESS(),
+            Self::DryRun => t::PRIMARY_HOVER(),
+            Self::Listed => t::MUTED(),
+            Self::NeedsAnswers => t::WARNING(),
+            Self::Skipped => t::MUTED(),
+            Self::Failed => t::DANGER(),
         }
     }
 }
@@ -156,12 +156,12 @@ impl QueueFilter {
     /// Cor do ponto indicador (cinzento em «Todas»).
     pub fn color(self) -> Color32 {
         match self {
-            Self::All => t::MUTED,
-            Self::NeedsReview => t::WARNING,
-            Self::Sent => t::SUCCESS,
-            Self::Listed => t::MUTED,
-            Self::Skipped => t::MUTED,
-            Self::Failed => t::DANGER,
+            Self::All => t::MUTED(),
+            Self::NeedsReview => t::WARNING(),
+            Self::Sent => t::SUCCESS(),
+            Self::Listed => t::MUTED(),
+            Self::Skipped => t::MUTED(),
+            Self::Failed => t::DANGER(),
         }
     }
 
@@ -244,11 +244,11 @@ impl RateLimit {
     /// Amarelo a partir de 80%, verde quando o teto foi atingido.
     pub fn color(&self) -> Color32 {
         if self.is_full() {
-            t::SUCCESS
+            t::SUCCESS()
         } else if self.fraction() >= 0.8 {
-            t::WARNING
+            t::WARNING()
         } else {
-            t::PRIMARY_HOVER
+            t::PRIMARY_HOVER()
         }
     }
 

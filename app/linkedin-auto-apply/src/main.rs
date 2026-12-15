@@ -1,16 +1,31 @@
 use anyhow::Result;
 use eframe::egui;
 use linkedin_auto_apply::config::Config;
+use linkedin_auto_apply::i18n::{l, set_english};
+use linkedin_auto_apply::paths;
 use linkedin_auto_apply::persist;
 use linkedin_auto_apply::profile::Profile;
-use linkedin_auto_apply::ui::{App, CONFIG_PATH, PROFILE_PATH};
+use linkedin_auto_apply::ui::App;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
+/// Ícone da janela/barra de tarefas (PNG 512 embutido no executável; o
+/// Windows reduz para o tamanho nativo, ficando nítido também em 4K).
+fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("ícone embutido inválido (assets/icon.png)")
+}
+
 fn main() -> Result<()> {
-    let (cfg, cfg_error) = persist::load_json_report::<Config>(CONFIG_PATH);
-    let (profile, profile_error) = persist::load_json_report::<Profile>(PROFILE_PATH);
-    let startup_error = [cfg_error, profile_error]
+    // A pasta de dados é criada antes de tudo; a migração dos ficheiros antigos
+    // do diretório de trabalho (CWD) para lá acontece uma única vez.
+    let dir_error = paths::ensure_dirs().err().map(|e| e.to_string());
+    let legacy = std::env::current_dir().unwrap_or_default();
+    let migration = paths::migrate_from(&legacy);
+
+    let (cfg, cfg_error) = persist::load_json_report::<Config>(paths::config_path());
+    let (profile, profile_error) = persist::load_json_report::<Profile>(paths::profile_path());
+    let startup_error = [cfg_error, profile_error, dir_error]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -21,13 +36,27 @@ fn main() -> Result<()> {
         Some(startup_error)
     };
 
+    set_english(cfg.language == "English");
+    let data_notice = if migration.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{} {} ({} {}).",
+            l("Dados antigos movidos para", "Old data moved to"),
+            paths::data_dir().display(),
+            migration.count(),
+            l("ficheiros", "files")
+        ))
+    };
+
     let (tx, rx) = mpsc::unbounded_channel();
     let pid_slot = Arc::new(Mutex::new(None));
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([1040.0, 680.0]),
+            .with_min_inner_size([1040.0, 680.0])
+            .with_icon(app_icon()),
         ..Default::default()
     };
 
@@ -43,6 +72,7 @@ fn main() -> Result<()> {
                 rx,
                 pid_slot,
                 startup_error,
+                data_notice,
             )))
         }),
     )

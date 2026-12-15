@@ -7,10 +7,13 @@
 pub mod browser;
 pub mod config;
 pub mod countries;
+pub mod dashboard;
 pub mod file_picker;
 pub mod i18n;
+pub mod icons;
 pub mod linkedin;
 pub mod logging;
+pub mod paths;
 pub mod pending;
 pub mod persist;
 pub mod profile;

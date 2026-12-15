@@ -60,13 +60,15 @@ try {
 linkedin-auto-apply $version (Windows x64)
 ==========================================
 
-1. Copie config.example.json para config.json e profile.example.json para
-   profile.json (na mesma pasta do executável).
-2. Abra linkedin-auto-apply.exe e preencha os seus dados na UI.
-3. Mantenha dry_run = true na primeira execução e confirme o fluxo.
+1. Execute linkedin-auto-apply.exe e preencha os seus dados na UI (o
+   config.example.json e o profile.example.json sao apenas referencia).
+2. Os dados (config.json, profile.json, applied.csv, perfil do navegador)
+   ficam em %LOCALAPPDATA%\LinkedInAutoApply (override: LAA_DATA_DIR).
+   No primeiro arranque, dados antigos na pasta atual sao migrados para la.
+3. Mantenha dry_run = true na primeira execucao e confirme o fluxo.
 4. Leia o README.md antes de ativar o envio real.
 
-Automação viola os Termos de Uso do LinkedIn. Use por sua conta e risco.
+Automacao viola os Termos de Uso do LinkedIn. Use por sua conta e risco.
 "@ | Set-Content -Path (Join-Path $stage 'LEIA-ME.txt') -Encoding UTF8
 
     if (Test-Path $zip) { Remove-Item $zip -Force }

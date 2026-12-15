@@ -1,17 +1,20 @@
-//! Interface desktop (egui): workspace operacional de 3 painéis.
+//! Interface desktop (egui): dashboard, navegação lateral e workspace da fila.
 //!
-//! Uma única superfície densa (estilo Linear/Superhuman): barra superior com
-//! Pause/Resume global, barra lateral com navegação/filtros/ritmo, fila
-//! scaneável no centro e inspetor + editor à direita. A UI não contém regras
-//! de automação: apenas recolhe dados, valida com [`crate::validation`],
-//! persiste com [`crate::persist`] e lança a thread que corre o fluxo do
-//! LinkedIn. Todo o estado visual vive em [`UiState`].
+//! Barra lateral só de navegação (Operar / Configurar / Acompanhar) com o
+//! resumo de ritmo no rodapé; cada secção tem um header próprio com as ações
+//! globais (Validar, Guardar, Iniciar/Pausar/Parar); a fila mantém o workspace
+//! de 2 painéis (lista + inspetor) e o ecrã Início tem uma coluna contextual
+//! própria. A UI não contém regras de automação: apenas recolhe dados, valida
+//! com [`crate::validation`], persiste com [`crate::persist`] e lança a thread
+//! que corre o fluxo do LinkedIn. Todo o estado visual vive em [`UiState`].
 
 use crate::config::{Config, SearchProfile};
 use crate::countries;
 use crate::file_picker;
 use crate::i18n::l;
+use crate::icons::{self, Icon};
 use crate::logging::{self, Logger};
+use crate::paths;
 use crate::pending::{self, PendingQuestion, PendingStore};
 use crate::persist;
 use crate::profile::Profile;
@@ -27,10 +30,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
-
-pub const CONFIG_PATH: &str = "config.json";
-pub const PROFILE_PATH: &str = "profile.json";
-pub const PENDING_PATH: &str = "pending_questions.json";
 
 const FEED_URL: &str = "https://www.linkedin.com/feed/";
 const LOGIN_WAIT_STEPS: usize = 100;
@@ -53,9 +52,11 @@ pub enum UiEvent {
     Finished,
 }
 
-/// Secções da barra lateral (substituem os antigos ecrãs + abas).
+/// Secções da barra lateral, agrupadas por intenção (Operar/Configurar/Acompanhar).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NavSection {
+    /// Dashboard: prontidão, próximo passo, resumo de hoje e atividade.
+    Inicio,
     /// Fila operacional (centro) + inspetor do item selecionado.
     Fila,
     Dados,
@@ -67,18 +68,20 @@ pub enum NavSection {
 }
 
 impl NavSection {
-    pub const ALL: [NavSection; 7] = [
+    pub const ALL: [NavSection; 8] = [
+        Self::Inicio,
         Self::Fila,
+        Self::Pendentes,
         Self::Dados,
         Self::Pesquisas,
         Self::Respostas,
-        Self::Pendentes,
         Self::Estatisticas,
         Self::Historico,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Inicio => l("Início", "Home"),
             Self::Fila => l("Fila", "Queue"),
             Self::Dados => l("Dados", "Profile"),
             Self::Pesquisas => l("Pesquisas", "Searches"),
@@ -88,6 +91,35 @@ impl NavSection {
             Self::Historico => l("Histórico", "History"),
         }
     }
+
+    /// Subtítulo curto mostrado no header da secção.
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::Inicio => l("Visão geral e próximos passos", "Overview and next steps"),
+            Self::Fila => l(
+                "Vagas registadas, estado e inspetor",
+                "Logged jobs, status and inspector",
+            ),
+            Self::Dados => l(
+                "Perfil, contacto e currículo",
+                "Profile, contact and résumé",
+            ),
+            Self::Pesquisas => l(
+                "Palavras-chave, localização e URLs",
+                "Keywords, location and URLs",
+            ),
+            Self::Respostas => l(
+                "Respostas guardadas e exclusões",
+                "Saved answers and exclusions",
+            ),
+            Self::Pendentes => l(
+                "Perguntas à espera de resposta",
+                "Questions waiting for an answer",
+            ),
+            Self::Estatisticas => l("Totais de todas as execuções", "Totals across all runs"),
+            Self::Historico => l("Registos agrupados por dia", "Records grouped by day"),
+        }
+    }
 }
 
 /// Modo de execução escolhido no Lobby. Traduz-se em dois interruptores do
@@ -95,14 +127,14 @@ impl NavSection {
 /// listar implica `dry_run` (não há candidatura) e envio real implica os dois
 /// desligados.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum RunMode {
+pub(crate) enum RunMode {
     ListOnly,
     DryRun,
     Live,
 }
 
 impl RunMode {
-    fn from_state(state: &UiState) -> Self {
+    pub(crate) fn from_state(state: &UiState) -> Self {
         if state.list_only {
             Self::ListOnly
         } else if state.dry_run {
@@ -112,7 +144,7 @@ impl RunMode {
         }
     }
 
-    fn apply(self, state: &mut UiState) {
+    pub(crate) fn apply(self, state: &mut UiState) {
         match self {
             Self::ListOnly => {
                 state.list_only = true;
@@ -130,7 +162,7 @@ impl RunMode {
     }
 
     /// Nome curto usado nas etiquetas e nos *chips*.
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::ListOnly => l("Apenas listar", "List only"),
             Self::DryRun => "Dry run",
@@ -138,7 +170,7 @@ impl RunMode {
         }
     }
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::ListOnly => l("Apenas listar vagas", "List jobs only"),
             Self::DryRun => l(
@@ -166,11 +198,11 @@ impl RunMode {
         }
     }
 
-    fn color(self) -> Color32 {
+    pub(crate) fn color(self) -> Color32 {
         match self {
-            Self::ListOnly => t::PRIMARY_HOVER,
-            Self::DryRun => t::SUCCESS,
-            Self::Live => t::DANGER,
+            Self::ListOnly => t::PRIMARY_HOVER(),
+            Self::DryRun => t::SUCCESS(),
+            Self::Live => t::DANGER(),
         }
     }
 }
@@ -207,7 +239,10 @@ pub struct UiState {
     // feedback
     pub show_errors: bool,
     pub validation_open: bool,
+    pub pacing_open: bool,
     pub startup_error: Option<String>,
+    /// Aviso único quando os dados antigos foram migrados para a pasta de dados.
+    pub data_notice: Option<String>,
     pub message: Option<(String, bool)>,
     pub last_saved: Option<String>,
 
@@ -250,6 +285,9 @@ pub struct UiState {
     pub country: String,
     pub show_language_country: bool,
 
+    // tema da interface (claro/escuro)
+    pub dark_mode: bool,
+
     // pendentes
     pub pending: PendingStore,
     pub pending_answers: Vec<String>,
@@ -271,7 +309,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
-            nav: NavSection::Fila,
+            nav: NavSection::Inicio,
             running: false,
             paused: false,
             pause_flag: Arc::new(AtomicBool::new(false)),
@@ -286,7 +324,9 @@ impl Default for UiState {
             progress: None,
             show_errors: false,
             validation_open: false,
+            pacing_open: false,
             startup_error: None,
+            data_notice: None,
             message: None,
             last_saved: None,
             first_name: String::new(),
@@ -316,6 +356,7 @@ impl Default for UiState {
             language: String::new(),
             country: String::new(),
             show_language_country: false,
+            dark_mode: false,
             pending: PendingStore::default(),
             pending_answers: Vec::new(),
             pending_selected: None,
@@ -350,13 +391,18 @@ impl App {
         rx: mpsc::UnboundedReceiver<UiEvent>,
         pid_slot: Arc<Mutex<Option<u32>>>,
         startup_error: Option<String>,
+        data_notice: Option<String>,
     ) -> Self {
+        let theme_mode = theme::ThemeMode::from_config(&cfg.theme);
+        theme::set_mode(theme_mode);
         theme::apply_theme(&cc.egui_ctx);
 
-        let pending = PendingStore::load(PENDING_PATH);
+        let pending = PendingStore::load(paths::pending_path());
         let mut state = UiState {
             pending_answers: vec![String::new(); pending.items.len()],
             pending,
+            data_notice,
+            dark_mode: theme_mode == theme::ThemeMode::Dark,
             ..Default::default()
         };
 
@@ -428,13 +474,14 @@ impl App {
         state.delay_min_s = (cfg.min_delay_ms / 1000).max(1).to_string();
         state.delay_max_s = (cfg.max_delay_ms / 1000).max(1).to_string();
 
-        let (log, log_error) = match Logger::open(&cfg.log_file) {
+        let log_path = paths::resolve(&cfg.log_file);
+        let (log, log_error) = match Logger::open(&log_path.to_string_lossy()) {
             Ok(logger) => (Some(Arc::new(AsyncMutex::new(logger))), None),
             Err(error) => (
                 None,
                 Some(format!(
                     "Não foi possível abrir o CSV de registo ({}): {error}",
-                    cfg.log_file
+                    log_path.display()
                 )),
             ),
         };
@@ -673,14 +720,14 @@ impl App {
         let cfg = self.build_config();
         let profile = self.build_profile();
 
-        if let Err(error) = persist::save_json(CONFIG_PATH, &cfg) {
+        if let Err(error) = persist::save_json(paths::config_path(), &cfg) {
             self.state.message = Some((
                 format!("Não foi possível guardar config.json: {error}"),
                 true,
             ));
             return;
         }
-        if let Err(error) = persist::save_json(PROFILE_PATH, &profile) {
+        if let Err(error) = persist::save_json(paths::profile_path(), &profile) {
             self.state.message = Some((
                 format!("Não foi possível guardar profile.json: {error}"),
                 true,
@@ -701,7 +748,7 @@ impl App {
         self.state.message = Some(("Configuração guardada.".into(), false));
     }
 
-    fn config_validation(&self) -> ValidationReport {
+    pub(crate) fn config_validation(&self) -> ValidationReport {
         let mut report = validation::validate_for_run(&self.build_config(), &self.build_profile());
         for error in self.pacing().errors() {
             report.error(error);
@@ -721,7 +768,7 @@ impl App {
 
     // ── Arranque da automação ────────────────────────────────────────────────
 
-    fn start_automation(&mut self, ctx: &egui::Context) {
+    pub(crate) fn start_automation(&mut self, ctx: &egui::Context) {
         if self.state.running {
             return;
         }
@@ -754,7 +801,7 @@ impl App {
             return;
         };
 
-        if let Err(error) = persist::save_json(CONFIG_PATH, &cfg) {
+        if let Err(error) = persist::save_json(paths::config_path(), &cfg) {
             self.state.nav = NavSection::Dados;
             self.state.message = Some((
                 format!("Não foi possível guardar config.json: {error}"),
@@ -762,7 +809,7 @@ impl App {
             ));
             return;
         }
-        if let Err(error) = persist::save_json(PROFILE_PATH, &profile) {
+        if let Err(error) = persist::save_json(paths::profile_path(), &profile) {
             self.state.nav = NavSection::Dados;
             self.state.message = Some((
                 format!("Não foi possível guardar profile.json: {error}"),
@@ -794,7 +841,7 @@ impl App {
         let pause_flag = self.state.pause_flag.clone();
         let pid_slot = self.pid_slot.clone();
         let tx = self.tx.clone();
-        let pending_path = PENDING_PATH.to_string();
+        let pending_path = paths::pending_path().to_string_lossy().to_string();
         ctx.request_repaint();
 
         std::thread::spawn(move || {
@@ -824,11 +871,11 @@ impl App {
 
     /// Guarda só os interruptores do modo no `config.json`, sem despejar
     /// alterações por gravar de outros ecrãs.
-    fn persist_run_mode(&mut self) {
+    pub(crate) fn persist_run_mode(&mut self) {
         let mut cfg = self.cfg.clone();
         cfg.dry_run = self.state.dry_run;
         cfg.list_only = self.state.list_only;
-        match persist::save_json(CONFIG_PATH, &cfg) {
+        match persist::save_json(paths::config_path(), &cfg) {
             Ok(()) => {
                 self.cfg = cfg;
                 self.state.message = Some((l("Modo guardado.", "Mode saved.").into(), false));
@@ -848,10 +895,40 @@ impl App {
         }
     }
 
+    /// Alterna entre tema claro e escuro, reaplica os estilos e guarda a escolha
+    /// em `config.json` de imediato.
+    fn toggle_theme(&mut self, ctx: &egui::Context) {
+        let next = theme::mode().toggled();
+        theme::set_mode(next);
+        theme::apply_theme(ctx);
+        self.state.dark_mode = next == theme::ThemeMode::Dark;
+        ctx.request_repaint();
+
+        let mut cfg = self.cfg.clone();
+        cfg.theme = next.as_config().to_string();
+        match persist::save_json(paths::config_path(), &cfg) {
+            Ok(()) => {
+                self.cfg = cfg;
+            }
+            Err(error) => {
+                self.state.message = Some((
+                    format!(
+                        "{} {error}",
+                        l(
+                            "O tema mudou, mas não foi possível guardar config.json:",
+                            "The theme changed, but config.json could not be saved:"
+                        )
+                    ),
+                    true,
+                ));
+            }
+        }
+    }
+
     // ── Workspace: barra superior ────────────────────────────────────────────
 
     /// Pausa/retoma global da fila (afeta a thread de automação entre vagas).
-    fn toggle_pause(&mut self) {
+    pub(crate) fn toggle_pause(&mut self) {
         self.state.paused = !self.state.paused;
         self.state
             .pause_flag
@@ -878,12 +955,9 @@ impl App {
         }
     }
 
-    /// Superfície única: barra superior + 3 painéis + modal de idioma.
+    /// Superfície única: barra lateral (navegação + ritmo), header da secção,
+    /// painel direito contextual (Início/Fila/Pendentes) e modais.
     fn render_workspace(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("topbar")
-            .frame(theme::top_bar_frame())
-            .show(ctx, |ui| self.render_top_bar(ui, ctx));
-
         egui::SidePanel::left("sidebar")
             .frame(theme::side_frame())
             .min_width(t::SIDEBAR_W)
@@ -891,53 +965,92 @@ impl App {
             .resizable(false)
             .show(ctx, |ui| self.render_sidebar(ui));
 
-        egui::SidePanel::right("inspector")
-            .frame(theme::side_frame())
-            .min_width(t::INSPECTOR_W)
-            .max_width(t::INSPECTOR_W)
-            .resizable(false)
-            .show(ctx, |ui| self.render_inspector(ui));
+        match self.state.nav {
+            NavSection::Inicio => {
+                egui::SidePanel::right("home_aside")
+                    .frame(theme::side_frame())
+                    .min_width(t::HOME_ASIDE_W)
+                    .max_width(t::HOME_ASIDE_W)
+                    .resizable(false)
+                    .show(ctx, |ui| self.render_inicio_aside(ui));
+            }
+            NavSection::Fila | NavSection::Pendentes => {
+                egui::SidePanel::right("inspector")
+                    .frame(theme::side_frame())
+                    .min_width(t::INSPECTOR_W)
+                    .max_width(t::INSPECTOR_W)
+                    .resizable(false)
+                    .show(ctx, |ui| self.render_inspector(ui));
+            }
+            _ => {}
+        }
 
-        egui::CentralPanel::default().show(ctx, |ui| self.render_center(ui));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(t::BG())
+                    .inner_margin(egui::Margin::symmetric(t::PAGE_PAD_X, t::PAGE_PAD_Y)),
+            )
+            .show(ctx, |ui| self.render_center(ui));
 
         if self.state.show_language_country {
             self.render_language_modal(ctx);
         }
+        if self.state.pacing_open {
+            self.render_pacing_modal(ctx);
+        }
     }
 
-    fn render_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    /// Header da secção ativa. No Início é uma saudação (como na template);
+    /// nas restantes secções é título + subtítulo. À direita: botões circulares
+    /// de ação (Guardar, Validar, Ritmo) e o estado/ações da execução.
+    fn render_header(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            ui.set_height(t::TOPBAR_H - 12.0);
-            theme::brand_mark(ui, 20.0);
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("LinkedIn Auto Apply")
-                    .size(t::FONT_DENSE)
-                    .strong()
-                    .color(t::TEXT),
-            );
-            ui.label(
-                RichText::new(env!("CARGO_PKG_VERSION"))
-                    .size(t::FONT_MICRO)
-                    .color(t::MUTED),
-            );
-            ui.add_space(14.0);
-            if self.state.running {
-                let (label, color, spinner) = status_of(&self.state);
-                theme::status_badge(ui, label, color, spinner);
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(&self.state.status_text)
-                        .size(t::FONT_MICRO)
-                        .color(t::MUTED),
-                );
-                if self.state.paused {
-                    theme::chip(ui, l("pausado", "paused"), Some(t::WARNING));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if self.state.nav == NavSection::Inicio {
+                    let name = self.state.first_name.trim().to_string();
+                    let title = if name.is_empty() {
+                        l("Olá!", "Hello!").to_string()
+                    } else {
+                        format!("{}, {name}!", l("Olá", "Hello"))
+                    };
+                    ui.label(
+                        RichText::new(l("Bem-vindo de volta", "Welcome back"))
+                            .size(t::FONT_CAPTION)
+                            .color(t::MUTED()),
+                    );
+                    ui.label(
+                        RichText::new(title)
+                            .size(t::FONT_TITLE)
+                            .strong()
+                            .color(t::TEXT()),
+                    );
+                    ui.label(
+                        RichText::new(l(
+                            "Aqui está o resumo das tuas candidaturas de hoje.",
+                            "Here is the overview of your applications today.",
+                        ))
+                        .size(t::FONT_BODY)
+                        .color(t::MUTED()),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(self.state.nav.label())
+                            .size(t::FONT_TITLE)
+                            .strong()
+                            .color(t::TEXT()),
+                    );
+                    ui.label(
+                        RichText::new(self.state.nav.subtitle())
+                            .size(t::FONT_BODY)
+                            .color(t::MUTED()),
+                    );
                 }
-            }
-
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
                 if self.state.running {
                     if theme::danger_button(ui, l("Parar", "Stop"), !self.state.stop_requested)
                         .clicked()
@@ -960,59 +1073,99 @@ impl App {
                     {
                         self.toggle_pause();
                     }
-                } else if theme::primary_button(
-                    ui,
-                    l("Iniciar automação", "Start automation"),
-                    true,
-                )
-                .clicked()
-                {
-                    self.start_automation(ctx);
+                    let (label, color, spinner) = status_of(&self.state);
+                    theme::status_badge(ui, label, color, spinner);
+                } else {
+                    if theme::primary_button_icon(
+                        ui,
+                        Icon::Play,
+                        l("Iniciar automação", "Start automation"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.start_automation(&ctx);
+                    }
+                    let (label, color, _) = status_of(&self.state);
+                    theme::status_badge(ui, label, color, false);
                 }
-                if theme::ghost_button(ui, l("Idioma e país", "Language & country"), true).clicked()
-                {
-                    self.state.show_language_country = true;
+                let (theme_icon, theme_tip) = if self.state.dark_mode {
+                    (Icon::Sun, l("Tema claro", "Light theme"))
+                } else {
+                    (Icon::Moon, l("Tema escuro", "Dark theme"))
+                };
+                if circle_icon_button(ui, theme_icon, theme_tip).clicked() {
+                    self.toggle_theme(&ctx);
                 }
-                if theme::secondary_button(ui, l("Guardar", "Save"), true).clicked() {
+                if circle_icon_button(ui, Icon::Clock, l("Ritmo e limites", "Pacing & limits"))
+                    .clicked()
+                {
+                    self.state.pacing_open = true;
+                }
+                if circle_icon_button(ui, Icon::Shield, l("Validar", "Validate")).clicked() {
+                    self.state.validation_open = true;
+                }
+                if circle_icon_button(ui, Icon::File, l("Guardar", "Save")).clicked() {
                     self.save_all();
                 }
-                theme::kbd(ui, "Ctrl+↵");
             });
         });
+        ui.add_space(18.0);
     }
 
     // ── Workspace: barra lateral ─────────────────────────────────────────────
 
-    /// Seletor compacto do modo de execução (Listar / Dry run / Envio real).
-    fn render_mode_selector_compact(&mut self, ui: &mut egui::Ui) {
-        let current = RunMode::from_state(&self.state);
-        let mut chosen = current;
-        for mode in [RunMode::ListOnly, RunMode::DryRun, RunMode::Live] {
-            if !self.state.running && mode_row(ui, mode, mode == current) {
-                chosen = mode;
-            }
-        }
-        if chosen != current {
-            chosen.apply(&mut self.state);
-            self.persist_run_mode();
-        }
-    }
-
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
+        let area = ui.available_rect_before_wrap();
+        let brand_h = 56.0;
+        let footer_h = 236.0;
+
+        // Marca no topo (logo + nome + subtítulo, como na template)
+        ui.horizontal(|ui| {
+            theme::brand_mark(ui, 38.0);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(
+                    RichText::new("LinkedIn Auto Apply")
+                        .size(15.0)
+                        .strong()
+                        .color(t::TEXT()),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{} · v{}",
+                        l("Desktop", "Desktop"),
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .size(t::FONT_CAPTION)
+                    .color(t::MUTED()),
+                );
+            });
+        });
+        ui.add_space(16.0);
+
+        // Navegação plana com ícones (scroll próprio se faltar altura; nunca
+        // invade o rodapé, que é desenhado num retângulo fixo no fundo).
+        let nav_h = (area.height() - brand_h - footer_h).max(120.0);
         egui::ScrollArea::vertical()
+            .max_height(nav_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                theme::group_label(ui, l("Navegação", "Navigation"));
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for section in NavSection::ALL {
                     let (badge, badge_color) = match section {
-                        NavSection::Fila => (Some(self.state.queue_items.len()), t::PRIMARY_HOVER),
-                        NavSection::Pendentes if !self.state.pending.is_empty() => {
-                            (Some(self.state.pending.len()), t::WARNING)
+                        NavSection::Fila if !self.state.queue_items.is_empty() => {
+                            (Some(self.state.queue_items.len()), t::PRIMARY())
                         }
-                        _ => (None, t::PRIMARY_HOVER),
+                        NavSection::Pendentes if !self.state.pending.is_empty() => {
+                            (Some(self.state.pending.len()), t::WARNING())
+                        }
+                        _ => (None, t::PRIMARY()),
                     };
                     if theme::nav_item(
                         ui,
+                        nav_icon(section),
                         section.label(),
                         self.state.nav == section,
                         badge,
@@ -1023,99 +1176,116 @@ impl App {
                         self.state.nav = section;
                     }
                 }
+            });
 
-                theme::group_label(ui, l("Filtros da fila", "Queue filters"));
-                let filter_counts = queue::counts(&self.state.queue_items);
-                for (filter, count) in filter_counts {
-                    if theme::filter_item(
-                        ui,
-                        filter.label(),
-                        count,
-                        filter.color(),
-                        self.state.queue_filter == filter,
-                    )
-                    .clicked()
-                    {
-                        self.state.queue_filter = filter;
-                    }
+        // Rodapé ancorado ao fundo: cartão de lembrete + botão idioma/país.
+        let footer_rect =
+            egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - footer_h), area.max);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(footer_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 14.0;
+                self.render_pace_card(ui);
+                let country = if self.state.country.is_empty() {
+                    l("por definir", "not set")
+                } else {
+                    self.state.country.as_str()
+                };
+                let lang_label =
+                    format!("{} · {}", l("Idioma e país", "Language & country"), country);
+                if theme::secondary_button_wide_icon(ui, Icon::Globe, &lang_label, true).clicked() {
+                    self.state.show_language_country = true;
                 }
+            },
+        );
+    }
 
-                theme::group_label(ui, l("Ritmo e limites", "Pacing & limits"));
-                let limit = self.state.max_per_day.trim().parse().unwrap_or(25);
-                theme::rate_counter(ui, self.state.sent_count, limit);
-                ui.add_space(8.0);
-                self.render_mode_selector_compact(ui);
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(l("Limite/dia", "Daily limit"))
-                            .size(t::FONT_MICRO)
-                            .color(t::MUTED),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let _ = theme::num_input(ui, &mut self.state.max_per_day, "25", 52.0);
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(l("Intervalo (min)", "Interval (min)"))
-                            .size(t::FONT_MICRO)
-                            .color(t::MUTED),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let _ = theme::num_input(ui, &mut self.state.interval_min, "15", 52.0);
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(l("Pausa (s) mín–máx", "Delay (s) min–max"))
-                            .size(t::FONT_MICRO)
-                            .color(t::MUTED),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let _ = theme::num_input(ui, &mut self.state.delay_max_s, "120", 44.0);
-                        let _ = theme::num_input(ui, &mut self.state.delay_min_s, "45", 44.0);
-                    });
-                });
-
-                let errors = self.pacing().errors();
-                if !errors.is_empty() {
-                    ui.add_space(6.0);
-                    theme::notice(ui, errors[0].clone(), t::WARNING);
-                }
-
-                ui.add_space(12.0);
-                theme::divider(ui);
-                ui.add_space(8.0);
-                theme::caption(
-                    ui,
-                    l(
-                        "⚠ A automação viola os Termos de Uso do LinkedIn. Usa 10–20 candidaturas por dia.",
-                        "⚠ Automation violates LinkedIn's Terms of Use. Use 10–20 applications per day.",
-                    ),
+    fn render_pace_card(&mut self, ui: &mut egui::Ui) {
+        let mode = RunMode::from_state(&self.state);
+        let limit = self.state.max_per_day.trim().parse().unwrap_or(25);
+        egui::Frame::none()
+            .fill(theme::tint(t::PRIMARY(), 12))
+            .stroke(Stroke::new(1.0_f32, theme::tint(t::PRIMARY(), 36)))
+            .rounding(Rounding::same(16.0))
+            .inner_margin(egui::Margin::same(16.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 9.0;
+                ui.label(
+                    RichText::new(l("Ritmo e limites", "Pacing & limits"))
+                        .size(t::FONT_DENSE)
+                        .strong()
+                        .color(t::TEXT()),
                 );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, mode.color());
+                    ui.label(
+                        RichText::new(mode.label())
+                            .size(t::FONT_DENSE)
+                            .strong()
+                            .color(t::TEXT()),
+                    );
+                });
+                ui.label(
+                    RichText::new(format!(
+                        "{} {} / {} · {} min",
+                        l("Hoje", "Today"),
+                        self.state.sent_count,
+                        limit,
+                        self.state.interval_min.trim()
+                    ))
+                    .size(t::FONT_CAPTION)
+                    .color(t::MUTED()),
+                );
+                ui.label(
+                    RichText::new(l(
+                        "Viola os Termos do LinkedIn. Mantém 10–20 por dia.",
+                        "Violates LinkedIn's Terms. Keep 10–20 per day.",
+                    ))
+                    .size(t::FONT_MICRO)
+                    .color(t::MUTED()),
+                );
+                ui.horizontal(|ui| {
+                    if theme::link_button(ui, l("Editar limites", "Edit limits")).clicked() {
+                        self.state.pacing_open = true;
+                    }
+                });
             });
     }
 
     // ── Workspace: painel central ────────────────────────────────────────────
 
     fn render_center(&mut self, ui: &mut egui::Ui) {
+        self.render_header(ui);
         if let Some(error) = self.state.startup_error.clone() {
-            if banner(ui, &error, t::DANGER) {
+            if banner(ui, &error, t::DANGER()) {
                 self.state.startup_error = None;
             }
             ui.add_space(8.0);
         }
+        if let Some(notice) = self.state.data_notice.clone() {
+            if banner(ui, &notice, t::PRIMARY()) {
+                self.state.data_notice = None;
+            }
+            ui.add_space(8.0);
+        }
         if let Some((message, is_error)) = self.state.message.clone() {
-            if banner(ui, &message, if is_error { t::DANGER } else { t::SUCCESS }) {
+            if banner(
+                ui,
+                &message,
+                if is_error { t::DANGER() } else { t::SUCCESS() },
+            ) {
                 self.state.message = None;
             }
             ui.add_space(8.0);
         }
 
         match self.state.nav {
+            NavSection::Inicio => self.render_inicio(ui),
             NavSection::Fila => self.render_fila(ui),
             NavSection::Pendentes => self.render_pending_center(ui),
             _ => self.render_docs(ui),
@@ -1134,8 +1304,8 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                theme::centered(ui, 760.0, |ui| {
-                    ui.add_space(6.0);
+                theme::centered(ui, 860.0, |ui| {
+                    ui.add_space(2.0);
                     match self.state.nav {
                         NavSection::Dados => self.tab_dados(ui, &errors),
                         NavSection::Pesquisas => self.tab_pesquisas(ui, &errors),
@@ -1155,8 +1325,6 @@ impl App {
         }
 
         ui.horizontal(|ui| {
-            theme::section_title(ui, l("Fila de candidaturas", "Application queue"));
-            ui.add_space(8.0);
             theme::kbd(ui, "J");
             theme::kbd(ui, "K");
             theme::caption(ui, l("navegar", "navigate"));
@@ -1176,6 +1344,18 @@ impl App {
                     self.state.queue_query = query;
                 }
             });
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (filter, count) in queue::counts(&self.state.queue_items) {
+                let selected = self.state.queue_filter == filter;
+                if theme::filter_chip(ui, filter.label(), count, filter.color(), selected).clicked()
+                {
+                    self.state.queue_filter = filter;
+                }
+            }
         });
         ui.add_space(6.0);
 
@@ -1261,7 +1441,7 @@ impl App {
                 ui.label(
                     RichText::new(&self.state.status_text)
                         .size(t::FONT_DENSE)
-                        .color(t::TEXT),
+                        .color(t::TEXT()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let time = if self.state.running {
@@ -1272,7 +1452,7 @@ impl App {
                         self.state.run_duration.map(format_duration)
                     };
                     if let Some(time) = time {
-                        ui.label(RichText::new(time).size(t::FONT_MICRO).color(t::MUTED));
+                        ui.label(RichText::new(time).size(t::FONT_MICRO).color(t::MUTED()));
                     }
                 });
             });
@@ -1288,18 +1468,18 @@ impl App {
                             l("de", "of")
                         ))
                         .size(t::FONT_DENSE)
-                        .color(t::PRIMARY_HOVER),
+                        .color(t::PRIMARY_HOVER()),
                     );
                     ui.label(
                         RichText::new(&progress.label)
                             .size(t::FONT_MICRO)
-                            .color(t::MUTED),
+                            .color(t::MUTED()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("{} / {}", progress.current, progress.total))
                                 .size(t::FONT_MICRO)
-                                .color(t::MUTED),
+                                .color(t::MUTED()),
                         );
                     });
                 });
@@ -1325,7 +1505,7 @@ impl App {
                         "Envio real ativo: as candidaturas estão a ser submetidas.",
                         "Live send active: applications are really being submitted.",
                     ),
-                    t::DANGER,
+                    t::DANGER(),
                 );
             }
         });
@@ -1335,8 +1515,8 @@ impl App {
     /// Consola de atividade (log em tempo real) no fundo do painel central.
     fn render_log_pane(&mut self, ui: &mut egui::Ui, log_h: f32) {
         egui::Frame::none()
-            .fill(t::CARD)
-            .stroke(Stroke::new(1.0_f32, t::BORDER))
+            .fill(t::CARD())
+            .stroke(Stroke::new(1.0_f32, t::BORDER()))
             .rounding(Rounding::same(t::RADIUS_CARD))
             .inner_margin(egui::Margin::same(12.0))
             .show(ui, |ui| {
@@ -1346,7 +1526,7 @@ impl App {
                         RichText::new(l("Atividade", "Activity"))
                             .size(t::FONT_DENSE)
                             .strong()
-                            .color(t::TEXT),
+                            .color(t::TEXT()),
                     );
                     ui.add_space(8.0);
                     theme::chip(ui, &format!("{}", self.state.logs.len()), None);
@@ -1375,7 +1555,7 @@ impl App {
                                         "Automation events appear here.",
                                     ))
                                     .size(t::FONT_CAPTION)
-                                    .color(t::MUTED),
+                                    .color(t::MUTED()),
                                 );
                             });
                         } else {
@@ -1402,8 +1582,6 @@ impl App {
         }
 
         ui.horizontal(|ui| {
-            theme::section_title(ui, l("Perguntas pendentes", "Pending questions"));
-            ui.add_space(8.0);
             theme::kbd(ui, "J");
             theme::kbd(ui, "K");
             theme::caption(ui, l("navegar", "navigate"));
@@ -1436,7 +1614,7 @@ impl App {
                 &question.title,
                 &question.company,
                 pending_kind_label(&question.kind),
-                t::WARNING,
+                t::WARNING(),
                 &question.day_label(),
             );
             if resp.clicked() {
@@ -1451,19 +1629,7 @@ impl App {
         match self.state.nav {
             NavSection::Pendentes => self.render_inspector_pending(ui),
             NavSection::Fila => self.render_inspector_queue(ui),
-            _ => {
-                ui.add_space(4.0);
-                theme::group_label(ui, l("Inspetor", "Inspector"));
-                theme::card_ui(ui, |ui| {
-                    theme::caption(
-                        ui,
-                        l(
-                            "Abre a fila para veres os detalhes de uma vaga.",
-                            "Open the queue to see the details of a job.",
-                        ),
-                    );
-                });
-            }
+            _ => {}
         }
     }
 
@@ -1503,7 +1669,7 @@ impl App {
                     RichText::new(templates::truncate(item.title(), 60))
                         .size(t::FONT_SECTION)
                         .strong()
-                        .color(t::TEXT),
+                        .color(t::TEXT()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     theme::status_badge(ui, item.status.label(), item.status.color(), false);
@@ -1565,7 +1731,7 @@ impl App {
                         ui.label(
                             RichText::new(templates::truncate(item.url(), 26))
                                 .size(t::FONT_MICRO)
-                                .color(t::MUTED),
+                                .color(t::MUTED()),
                         );
                     });
                 });
@@ -1657,13 +1823,13 @@ impl App {
                 RichText::new(&question.question)
                     .size(t::FONT_SECTION)
                     .strong()
-                    .color(t::TEXT),
+                    .color(t::TEXT()),
             );
             if !question.title.is_empty() {
                 theme::caption(ui, format!("· {} · {}", question.title, question.company));
             }
             ui.horizontal(|ui| {
-                theme::chip(ui, pending_kind_label(&question.kind), Some(t::WARNING));
+                theme::chip(ui, pending_kind_label(&question.kind), Some(t::WARNING()));
                 theme::chip(ui, &question.day_label(), None);
             });
 
@@ -1680,7 +1846,7 @@ impl App {
                 ui.label(
                     RichText::new(l("Resposta", "Answer"))
                         .size(t::FONT_CAPTION)
-                        .color(t::MUTED),
+                        .color(t::MUTED()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let over = answer_len > templates::CHAR_LIMIT;
@@ -1689,11 +1855,11 @@ impl App {
                             .monospace()
                             .size(t::FONT_CAPTION)
                             .color(if over {
-                                t::DANGER
+                                t::DANGER()
                             } else if answer_len > templates::CHAR_LIMIT * 9 / 10 {
-                                t::WARNING
+                                t::WARNING()
                             } else {
-                                t::MUTED
+                                t::MUTED()
                             }),
                     );
                 });
@@ -1791,7 +1957,7 @@ impl App {
                         "Passaste do limite de 300 caracteres.",
                         "You are over the 300 character limit.",
                     ),
-                    t::DANGER,
+                    t::DANGER(),
                 );
             }
         });
@@ -1894,7 +2060,7 @@ impl App {
                 ui.label(
                     RichText::new(l("Idioma", "Language"))
                         .size(t::FONT_CAPTION)
-                        .color(t::MUTED),
+                        .color(t::MUTED()),
                 );
                 ui.add_space(4.0);
                 let mut language = self.state.language.clone();
@@ -1913,7 +2079,7 @@ impl App {
                 self.state.language = language;
 
                 ui.add_space(14.0);
-                ui.label(RichText::new(l("País", "Country")).size(t::FONT_CAPTION).color(t::MUTED));
+                ui.label(RichText::new(l("País", "Country")).size(t::FONT_CAPTION).color(t::MUTED()));
                 ui.add_space(4.0);
                 let mut country = self.state.country.clone();
                 egui::ComboBox::from_id_salt("country_combo")
@@ -1959,8 +2125,146 @@ impl App {
         }
     }
 
+    // ── Modal: ritmo e limites ───────────────────────────────────────────────
+
+    fn render_pacing_modal(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut close_clicked = false;
+
+        egui::Window::new(l("Ritmo e limites", "Pacing & limits"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                theme::caption(
+                    ui,
+                    l(
+                        "O modo e os limites aplicam-se à próxima execução e ficam guardados.",
+                        "The mode and limits apply to the next run and are saved.",
+                    ),
+                );
+                ui.add_space(12.0);
+
+                theme::group_label(ui, l("Modo de execução", "Run mode"));
+                let current = RunMode::from_state(&self.state);
+                let mut chosen = current;
+                for mode in [RunMode::ListOnly, RunMode::DryRun, RunMode::Live] {
+                    if !self.state.running && mode_row(ui, mode, mode == current) {
+                        chosen = mode;
+                    }
+                }
+                if chosen != current {
+                    chosen.apply(&mut self.state);
+                    self.persist_run_mode();
+                }
+
+                ui.add_space(12.0);
+                theme::group_label(ui, l("Limites", "Limits"));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(l("Limite/dia", "Daily limit"))
+                            .size(t::FONT_CAPTION)
+                            .color(t::MUTED()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let _ = theme::num_input(ui, &mut self.state.max_per_day, "10", 64.0);
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(l("Intervalo (min)", "Interval (min)"))
+                            .size(t::FONT_CAPTION)
+                            .color(t::MUTED()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let _ = theme::num_input(ui, &mut self.state.interval_min, "15", 64.0);
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(l("Pausa (s) mín–máx", "Delay (s) min–max"))
+                            .size(t::FONT_CAPTION)
+                            .color(t::MUTED()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let _ = theme::num_input(ui, &mut self.state.delay_max_s, "120", 52.0);
+                        let _ = theme::num_input(ui, &mut self.state.delay_min_s, "45", 52.0);
+                    });
+                });
+                let errors = self.pacing().errors();
+                if !errors.is_empty() {
+                    ui.add_space(8.0);
+                    theme::notice(ui, errors[0].clone(), t::WARNING());
+                }
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, l("Concluir", "Done"), true).clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        if !open || close_clicked {
+            self.state.pacing_open = false;
+        }
+    }
+
     fn tab_dados(&mut self, ui: &mut egui::Ui, errors: &FieldErrors) {
         ui.add_space(4.0);
+
+        // Pasta de dados: onde ficam config.json, profile.json, applied.csv,
+        // pending_questions.json e o perfil do navegador.
+        theme::card_ui(ui, |ui| {
+            theme::section_title(ui, l("Pasta de dados", "Data folder"));
+            theme::caption(
+                ui,
+                l(
+                    "Configuração, perfil, registo de candidaturas e perfil do navegador ficam guardados aqui.",
+                    "Settings, profile, application log and browser profile are stored here.",
+                ),
+            );
+            ui.add_space(10.0);
+            let data_dir = paths::data_dir();
+            let data_dir_text = data_dir.display().to_string();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(&data_dir_text)
+                        .monospace()
+                        .size(t::FONT_CAPTION)
+                        .color(t::TEXT()),
+                );
+            });
+            ui.add_space(10.0);
+            if theme::secondary_button_icon(ui, Icon::Folder, l("Abrir pasta", "Open folder"), true)
+                .clicked()
+            {
+                match paths::open_folder(&data_dir) {
+                    Ok(()) => {
+                        self.state.message = Some((
+                            l("Pasta de dados aberta.", "Data folder opened.").into(),
+                            false,
+                        ));
+                    }
+                    Err(error) => {
+                        self.state.message = Some((
+                            format!(
+                                "{} {error}",
+                                l(
+                                    "Não foi possível abrir a pasta:",
+                                    "Could not open the folder:"
+                                )
+                            ),
+                            true,
+                        ));
+                    }
+                }
+            }
+        });
+
+        ui.add_space(12.0);
         theme::card_ui(ui, |ui| {
             theme::section_title(ui, l("Dados pessoais", "Personal data"));
             theme::caption(
@@ -2032,7 +2336,7 @@ impl App {
                         )
                     })
                     .size(10.5)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
 
                 theme::field(
@@ -2147,7 +2451,7 @@ impl App {
                         "Recommended: 15 minutes or more.",
                     ))
                     .size(10.5)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
                 theme::field(
                     &mut cols[1],
@@ -2166,7 +2470,7 @@ impl App {
                         "Recommended: 10–20 per day (maximum 50).",
                     ))
                     .size(10.5)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
             });
 
@@ -2184,7 +2488,7 @@ impl App {
                     "Fills the forms but does not click Submit.",
                 ))
                 .size(10.5)
-                .color(t::MUTED),
+                .color(t::MUTED()),
             );
             ui.add_space(10.0);
             let mut list_only = self.state.list_only;
@@ -2203,7 +2507,7 @@ impl App {
                     "Logs jobs to the CSV without opening forms. Does not use the daily limit.",
                 ))
                 .size(10.5)
-                .color(t::MUTED),
+                .color(t::MUTED()),
             );
             if !self.state.dry_run && !self.state.list_only {
                 ui.add_space(10.0);
@@ -2213,7 +2517,7 @@ impl App {
                         "Envio real ativo. As candidaturas serão submetidas.",
                         "Live send active. Applications will be submitted.",
                     ),
-                    t::DANGER,
+                    t::DANGER(),
                 );
             } else if self
                 .state
@@ -2230,7 +2534,7 @@ impl App {
                         "Mais de 20 candidaturas por dia aumenta muito o risco de restrição.",
                         "More than 20 applications per day greatly increases the restriction risk.",
                     ),
-                    t::WARNING,
+                    t::WARNING(),
                 );
             }
         });
@@ -2382,7 +2686,7 @@ impl App {
                     )
                 })
                 .size(10.5)
-                .color(t::MUTED),
+                .color(t::MUTED()),
             );
 
             ui.add_space(10.0);
@@ -2405,9 +2709,9 @@ impl App {
                     RichText::new(format!("{}: {}", l("Pais", "Country"), country))
                         .size(t::FONT_BODY)
                         .color(if self.state.country.is_empty() {
-                            t::WARNING
+                            t::WARNING()
                         } else {
-                            t::TEXT
+                            t::TEXT()
                         }),
                 );
                 if theme::ghost_button_small(ui, l("Alterar", "Change"), true).clicked() {
@@ -2464,7 +2768,7 @@ impl App {
                         "The postal code takes priority over the city. Without both, the country is used.",
                     ))
                     .size(10.5)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
                 ui.add_space(12.0);
 
@@ -2474,7 +2778,7 @@ impl App {
                         "Keywords (one per line)",
                     ))
                     .size(t::FONT_CAPTION)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
                 ui.add_space(4.0);
                 theme::text_area(
@@ -2490,7 +2794,7 @@ impl App {
                         "Without keywords or location, the country's manual URLs are reused.",
                     ))
                     .size(10.5)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
             } else {
                 ui.label(
@@ -2499,7 +2803,7 @@ impl App {
                         "LinkedIn URLs (one per line)",
                     ))
                     .size(t::FONT_CAPTION)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
                 ui.add_space(4.0);
                 theme::text_area(
@@ -2515,7 +2819,7 @@ impl App {
                         "URLs from other countries are discarded. Without valid URLs, the run does not start.",
                     ))
                     .size(10.5)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
             }
 
@@ -2535,7 +2839,7 @@ impl App {
                         "Maximum 50. More pages = more time per search.",
                     ))
                     .size(10.5)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
                 );
             });
         });
@@ -2562,14 +2866,14 @@ impl App {
                                 "search(es) ready to run."
                             )
                         ),
-                        t::SUCCESS,
+                        t::SUCCESS(),
                     );
                     if !selections.is_empty() {
                         ui.add_space(8.0);
                         egui::CollapsingHeader::new(
                             RichText::new(l("Ver URLs geradas", "View generated URLs"))
                                 .size(t::FONT_BODY)
-                                .color(t::MUTED),
+                                .color(t::MUTED()),
                         )
                         .default_open(false)
                         .show(ui, |ui| {
@@ -2586,14 +2890,14 @@ impl App {
                                         selection.location
                                     ))
                                     .size(11.0)
-                                    .color(t::TEXT),
+                                    .color(t::TEXT()),
                                 );
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&selection.url)
                                             .monospace()
                                             .size(10.0)
-                                            .color(t::MUTED),
+                                            .color(t::MUTED()),
                                     )
                                     .wrap()
                                     .selectable(true),
@@ -2608,9 +2912,9 @@ impl App {
                         ui,
                         error.as_str(),
                         if self.state.show_errors {
-                            t::DANGER
+                            t::DANGER()
                         } else {
-                            t::WARNING
+                            t::WARNING()
                         },
                     );
                 }
@@ -2636,7 +2940,7 @@ impl App {
                         ui.label(
                             RichText::new(answer.matches.join(" · "))
                                 .size(10.5)
-                                .color(t::MUTED),
+                                .color(t::MUTED()),
                         );
                         ui.add_space(3.0);
                         let button_width = 88.0;
@@ -2681,7 +2985,7 @@ impl App {
                         ui.label(
                             RichText::new(choice.matches.join(" · "))
                                 .size(10.5)
-                                .color(t::MUTED),
+                                .color(t::MUTED()),
                         );
                         ui.add_space(3.0);
                         let button_width = 88.0;
@@ -2728,7 +3032,7 @@ impl App {
             ui.label(
                 RichText::new("Uma palavra ou expressão por linha.")
                     .size(10.5)
-                    .color(t::MUTED),
+                    .color(t::MUTED()),
             );
         });
     }
@@ -2766,21 +3070,21 @@ impl App {
                 &mut cols[0],
                 l("Vagas registadas", "Recorded jobs"),
                 &stats.total.to_string(),
-                t::TEXT,
+                t::TEXT(),
                 l("decisões no CSV", "decisions in the CSV"),
             );
             theme::stat_card(
                 &mut cols[1],
                 l("Enviadas", "Sent"),
                 &stats.sent.to_string(),
-                t::SUCCESS,
+                t::SUCCESS(),
                 l("candidaturas reais", "real applications"),
             );
             theme::stat_card(
                 &mut cols[2],
                 l("Taxa de sucesso", "Success rate"),
                 &format!("{:.0}%", stats.success_rate() * 100.0),
-                t::PRIMARY_HOVER,
+                t::PRIMARY_HOVER(),
                 l("enviadas ÷ tentativas", "sent ÷ attempts"),
             );
         });
@@ -2790,21 +3094,21 @@ impl App {
                 &mut cols[0],
                 l("Dry runs", "Dry runs"),
                 &stats.dry_run.to_string(),
-                t::PRIMARY_HOVER,
+                t::PRIMARY_HOVER(),
                 l("preenchidas, não enviadas", "filled, not sent"),
             );
             theme::stat_card(
                 &mut cols[1],
                 l("Listadas", "Listed"),
                 &stats.listed.to_string(),
-                t::MUTED,
+                t::MUTED(),
                 l("modo apenas listar", "list-only mode"),
             );
             theme::stat_card(
                 &mut cols[2],
                 l("Falhadas", "Failed"),
                 &stats.failed.to_string(),
-                t::DANGER,
+                t::DANGER(),
                 l("erros durante o envio", "errors while sending"),
             );
         });
@@ -2814,14 +3118,14 @@ impl App {
                 &mut cols[0],
                 l("Precisam resposta", "Need answers"),
                 &stats.needs_answers.to_string(),
-                t::WARNING,
+                t::WARNING(),
                 l("perguntas sem resposta", "questions without answer"),
             );
             theme::stat_card(
                 &mut cols[1],
                 l("Ignoradas", "Skipped"),
                 &stats.skipped_total().to_string(),
-                t::MUTED,
+                t::MUTED(),
                 l(
                     "por palavra, país ou sem Easy Apply",
                     "by keyword, country or no Easy Apply",
@@ -2852,7 +3156,7 @@ impl App {
                         ui.label(
                             RichText::new(count.to_string())
                                 .size(t::FONT_DENSE)
-                                .color(t::TEXT),
+                                .color(t::TEXT()),
                         );
                     });
                 });
@@ -2893,7 +3197,7 @@ impl App {
                         RichText::new(day)
                             .size(t::FONT_DENSE)
                             .strong()
-                            .color(t::TEXT),
+                            .color(t::TEXT()),
                     );
                     ui.add_space(8.0);
                     theme::chip(ui, &format!("{}", records.len()), None);
@@ -2913,7 +3217,7 @@ impl App {
                         ui.label(
                             RichText::new(templates::truncate(&record.title, 46))
                                 .size(t::FONT_DENSE)
-                                .color(t::TEXT),
+                                .color(t::TEXT()),
                         );
                         ui.label(
                             RichText::new(format!(
@@ -2921,7 +3225,7 @@ impl App {
                                 templates::truncate(&record.company, 26)
                             ))
                             .size(t::FONT_MICRO)
-                            .color(t::MUTED),
+                            .color(t::MUTED()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !record.url.is_empty() {
@@ -2989,7 +3293,7 @@ impl App {
             }
             let mut cfg = self.build_config();
             cfg.resume_path = answer.clone();
-            if let Err(error) = persist::save_json(CONFIG_PATH, &cfg) {
+            if let Err(error) = persist::save_json(paths::config_path(), &cfg) {
                 self.state.message = Some((
                     format!("Não foi possível guardar config.json: {error}"),
                     true,
@@ -3015,7 +3319,7 @@ impl App {
                     &answer,
                 );
             }
-            if let Err(error) = persist::save_json(PROFILE_PATH, &profile) {
+            if let Err(error) = persist::save_json(paths::profile_path(), &profile) {
                 self.state.message = Some((
                     format!("Não foi possível guardar profile.json: {error}"),
                     true,
@@ -3334,17 +3638,17 @@ async fn execute_run(
 // ── Componentes locais ───────────────────────────────────────────────────────
 
 /// Linha selecionável do seletor de modo no Lobby.
-fn mode_row(ui: &mut egui::Ui, mode: RunMode, selected: bool) -> bool {
+pub(crate) fn mode_row(ui: &mut egui::Ui, mode: RunMode, selected: bool) -> bool {
     let accent = mode.color();
     let fill = if selected {
         theme::tint(accent, 22)
     } else {
-        t::CARD
+        t::CARD()
     };
     let stroke = if selected {
         Stroke::new(1.5_f32, accent)
     } else {
-        Stroke::new(1.0_f32, t::BORDER)
+        Stroke::new(1.0_f32, t::BORDER())
     };
 
     let frame = egui::Frame::none()
@@ -3359,7 +3663,7 @@ fn mode_row(ui: &mut egui::Ui, mode: RunMode, selected: bool) -> bool {
                 ui.painter().circle_stroke(
                     rect.center(),
                     6.0,
-                    Stroke::new(1.5_f32, if selected { accent } else { t::MUTED }),
+                    Stroke::new(1.5_f32, if selected { accent } else { t::MUTED() }),
                 );
                 if selected {
                     ui.painter().circle_filled(rect.center(), 3.0, accent);
@@ -3370,7 +3674,7 @@ fn mode_row(ui: &mut egui::Ui, mode: RunMode, selected: bool) -> bool {
                         RichText::new(mode.title())
                             .size(t::FONT_BODY)
                             .strong()
-                            .color(if selected { accent } else { t::TEXT }),
+                            .color(if selected { accent } else { t::TEXT() }),
                     );
                     theme::caption(ui, mode.description());
                 });
@@ -3391,15 +3695,57 @@ fn mode_row(ui: &mut egui::Ui, mode: RunMode, selected: bool) -> bool {
 /// Linha "etiqueta: valor" do inspetor.
 fn meta_row(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(t::FONT_MICRO).color(t::MUTED));
+        ui.label(RichText::new(label).size(t::FONT_MICRO).color(t::MUTED()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
                 RichText::new(templates::truncate(value, 42))
                     .size(t::FONT_DENSE)
-                    .color(t::TEXT),
+                    .color(t::TEXT()),
             );
         });
     });
+}
+
+/// Linha "etiqueta: valor" do cartão de ritmo na barra lateral.
+/// Ícone de cada secção na barra lateral.
+fn nav_icon(section: NavSection) -> Icon {
+    match section {
+        NavSection::Inicio => Icon::Home,
+        NavSection::Fila => Icon::List,
+        NavSection::Pendentes => Icon::Clock,
+        NavSection::Dados => Icon::User,
+        NavSection::Pesquisas => Icon::Search,
+        NavSection::Respostas => Icon::Chat,
+        NavSection::Estatisticas => Icon::Chart,
+        NavSection::Historico => Icon::History,
+    }
+}
+
+/// Botão circular só com ícone (estilo dos atalhos do header da template).
+fn circle_icon_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str) -> egui::Response {
+    let size = 40.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::click());
+    let hovering = resp.hovered();
+    let painter = ui.painter();
+    let bg = if hovering { t::SUBTLE() } else { t::CARD() };
+    let border = if hovering {
+        theme::tint(t::PRIMARY(), 140)
+    } else {
+        t::BORDER()
+    };
+    painter.rect_filled(rect, Rounding::same(999.0), bg);
+    painter.rect_stroke(
+        rect.shrink(0.5),
+        Rounding::same(999.0),
+        Stroke::new(1.0_f32, border),
+    );
+    let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0));
+    icons::paint(painter, icon_rect, icon, t::MUTED());
+    if hovering {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, tooltip));
+    resp.on_hover_text(tooltip)
 }
 
 /// R?tulo curto do tipo de pergunta pendente.
@@ -3464,15 +3810,15 @@ fn validation_panel(ui: &mut egui::Ui, report: &ValidationReport, mut close: imp
         });
         ui.add_space(8.0);
         if report.is_ok() && report.warnings.is_empty() {
-            theme::notice(ui, "Sem erros nem avisos.", t::SUCCESS);
+            theme::notice(ui, "Sem erros nem avisos.", t::SUCCESS());
             return;
         }
         for error in &report.errors {
-            theme::notice(ui, error.as_str(), t::DANGER);
+            theme::notice(ui, error.as_str(), t::DANGER());
             ui.add_space(4.0);
         }
         for warning in &report.warnings {
-            theme::notice(ui, warning.as_str(), t::WARNING);
+            theme::notice(ui, warning.as_str(), t::WARNING());
             ui.add_space(4.0);
         }
         if !report.warnings.is_empty() {
@@ -3485,7 +3831,7 @@ fn resume_picker(ui: &mut egui::Ui, path: &mut String, error: Option<&str>) {
     ui.label(
         RichText::new("PDF do currículo")
             .size(t::FONT_CAPTION)
-            .color(t::MUTED),
+            .color(t::MUTED()),
     );
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -3514,13 +3860,17 @@ fn resume_picker(ui: &mut egui::Ui, path: &mut String, error: Option<&str>) {
         }
     });
     if let Some(error) = error {
-        ui.label(RichText::new(error).size(t::FONT_CAPTION).color(t::DANGER));
+        ui.label(
+            RichText::new(error)
+                .size(t::FONT_CAPTION)
+                .color(t::DANGER()),
+        );
     }
     if path.trim().is_empty() {
         ui.label(
             RichText::new("Sem PDF, formulários com upload obrigatório ficam como NEEDS_ANSWERS.")
                 .size(10.5)
-                .color(t::WARNING),
+                .color(t::WARNING()),
         );
     }
 }
@@ -3557,6 +3907,7 @@ fn config_from_state(state: &UiState, base: &Config) -> Config {
     cfg.list_only = state.list_only;
     cfg.resume_path = state.resume_path.trim().to_string();
     cfg.language = state.language.trim().to_string();
+    cfg.theme = if state.dark_mode { "dark" } else { "light" }.into();
     cfg.country = state.country.trim().to_string();
     cfg.city = state.city.trim().to_string();
     cfg.postal_code = state.postal_code.trim().to_string();
@@ -3662,17 +4013,17 @@ fn now_clock() -> String {
 
 fn status_of(state: &UiState) -> (&'static str, Color32, bool) {
     if state.running && state.stop_requested {
-        ("A parar", t::WARNING, true)
+        ("A parar", t::WARNING(), true)
     } else if state.running {
-        ("Em execução", t::SUCCESS, true)
+        ("Em execução", t::SUCCESS(), true)
     } else if state.status_text.starts_with("Parado") {
-        ("Parado", t::WARNING, false)
+        ("Parado", t::WARNING(), false)
     } else if state.status_text.starts_with("Erro") || state.status_text.starts_with("Login não") {
-        ("Erro", t::DANGER, false)
+        ("Erro", t::DANGER(), false)
     } else if state.status_text.starts_with("Concluído") {
-        ("Concluído", t::SUCCESS, false)
+        ("Concluído", t::SUCCESS(), false)
     } else {
-        ("Pronto", t::MUTED, false)
+        ("Pronto", t::MUTED(), false)
     }
 }
 
@@ -3694,28 +4045,28 @@ fn status_label(status: &str) -> &str {
 
 fn status_color(status: &str) -> Color32 {
     match status {
-        "SENT" => t::SUCCESS,
-        "DRY_RUN" => t::PRIMARY_HOVER,
-        "LISTED" => t::PRIMARY_HOVER,
-        "FAILED" => t::DANGER,
-        "NEEDS_ANSWERS" => t::WARNING,
-        _ => t::MUTED,
+        "SENT" => t::SUCCESS(),
+        "DRY_RUN" => t::PRIMARY_HOVER(),
+        "LISTED" => t::PRIMARY_HOVER(),
+        "FAILED" => t::DANGER(),
+        "NEEDS_ANSWERS" => t::WARNING(),
+        _ => t::MUTED(),
     }
 }
 
 fn log_color(line: &str) -> Color32 {
     if line.contains('✅') {
-        t::SUCCESS
+        t::SUCCESS()
     } else if line.contains('⚠') {
-        t::WARNING
+        t::WARNING()
     } else if line.contains('❌') {
-        t::DANGER
+        t::DANGER()
     } else if line.contains('🧪') || line.contains('▶') || line.contains('🔎') {
-        t::PRIMARY_HOVER
+        t::PRIMARY_HOVER()
     } else if line.contains('⏳') || line.contains('🛑') {
-        t::MUTED
+        t::MUTED()
     } else {
-        t::TEXT
+        t::TEXT()
     }
 }
 

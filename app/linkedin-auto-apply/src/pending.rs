@@ -8,6 +8,7 @@ use crate::countries;
 use crate::persist;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingQuestion {
@@ -44,15 +45,16 @@ impl PendingQuestion {
 
 #[derive(Debug, Clone, Default)]
 pub struct PendingStore {
-    pub path: String,
+    pub path: PathBuf,
     pub items: Vec<PendingQuestion>,
 }
 
 impl PendingStore {
-    pub fn load(path: &str) -> Self {
+    pub fn load(path: impl AsRef<Path>) -> Self {
+        let path = path.as_ref();
         let (items, _report) = persist::load_json_report::<Vec<PendingQuestion>>(path);
         Self {
-            path: path.to_string(),
+            path: path.to_path_buf(),
             items,
         }
     }

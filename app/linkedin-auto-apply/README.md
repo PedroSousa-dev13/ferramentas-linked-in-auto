@@ -14,14 +14,35 @@ com um navegador real controlado por CDP (Chrome DevTools Protocol).
 
 ## O que faz
 
-- **Workspace operacional de 3 painéis**: barra de navegação (220 px) com
-  filtros da fila e controles de ritmo, fila densa e com scroll no centro
-  (vaga, empresa, local, estado e duração, com navegação `J`/`K` ou setas) e
-  inspetor + editor à direita: **abrir a vaga no LinkedIn** (botão ou duplo-clique
-  na linha), ações sobre o registo (**Candidatada**, **Pendente**, **Falhou**,
-  **Eliminar**) e editor de respostas com contador de 300 caracteres e
-  variáveis `{{first_name}}`, `{{phone}}`, etc.
-- **Pause/Resume global** na barra superior e controlos de pacing visíveis
+- **Dashboard «Início»** como ecrã de entrada, com a organização de um painel
+  clássico: saudação no topo ("Olá, {nome}!"), cartão destaque azul com as
+  candidaturas de hoje (enviadas vs. limite, dry run, puladas, pendentes),
+  cartão de ação com o próximo passo (checklist de 5 passos: país/idioma →
+  dados + CV → pesquisas → respostas → validar), secção **Configuração** em
+  grelha (Dados e CV · Pesquisas · Respostas, clicáveis), secção **Últimas
+  vagas** e coluna direita com **Sessão** (modo + iniciar), **Pendentes** e
+  **Atividade · 7 dias**.
+- **Barra lateral clara e plana** com a marca no topo, navegação com ícones
+  (Início, Fila, Pendentes, Dados, Pesquisas, Respostas, Estatísticas,
+  Histórico), botão **Ritmo e limites**, cartão de lembrete no rodapé (modo,
+  hoje, aviso ToS, "Editar limites") e botão **Idioma e país**. O modo de
+  execução e os limites editam-se no modal **Ritmo e limites**, fora da
+  navegação.
+- **Header por secção** com ações em botões circulares (Guardar, Validar,
+  Ritmo) e o botão **Iniciar automação** / Pausar·Parar. A fila mantém a lista
+  densa (com filtros em chips, navegação `J`/`K` ou setas e pesquisa) e o
+  inspetor à direita — que só aparece na Fila e em Pendentes; nas restantes
+  secções o conteúdo usa a largura toda. No inspetor: **abrir a vaga no
+  LinkedIn** (botão ou duplo-clique na linha), ações sobre o registo
+  (**Candidatada**, **Pendente**, **Falhou**, **Eliminar**) e editor de
+  respostas com contador de 300 caracteres e variáveis `{{first_name}}`,
+  `{{phone}}`, etc.
+- **Tema claro e escuro**: botão de tema no header (lua/sol) alterna na hora e
+  guarda a escolha em `config.json` (`theme: "light" | "dark"`).
+- **Nítido em 4K**: o executável leva um manifest Windows com DPI awareness
+  `PerMonitorV2`, pelo que a UI é desenhada à resolução física do monitor (sem
+  esticamento por bitmap).
+- **Pause/Resume global** no header e controlos de pacing no modal de ritmo
   (pausa aleatória entre ações, intervalo entre envios e limite diário).
 - Interface completa: perfil, pesquisas, respostas e perguntas pendentes.
 - Pesquisas geradas a partir de **país + cidade/código postal + palavras-chave**
@@ -66,16 +87,41 @@ Criar um zip de distribuição (executável + README + ficheiros de exemplo):
 # resultado: dist\linkedin-auto-apply-v0.1.0-windows-x64.zip
 ```
 
-O ícone e a metadata do executável são embutidos no build a partir de
-`assets/icon.ico` (ver `build.rs`). Para regenerar o ícone:
+Criar o instalador Windows (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php),
+com `ISCC.exe` no PATH ou em `C:\Program Files (x86)\Inno Setup 6`):
+
+```powershell
+iscc /DMyAppVersion=0.1.0 installer\linkedin-auto-apply.iss
+# resultado: dist\LinkedInAutoApply-Setup-0.1.0.exe
+```
+
+O instalador é por-utilizador (não pede admin), instala em
+`%LOCALAPPDATA%\Programs\LinkedInAutoApply`, cria atalhos no Menu Iniciar (e,
+opcionalmente, no Ambiente de Trabalho) e **não apaga os dados** na
+desinstalação.
+
+O ícone (tile azul `#0A66C2` com mala branca e visto) e a metadata do
+executável são embutidos no build a partir de `assets/icon.ico` (ver
+`build.rs`). Para regenerar o ícone (`icon.ico`, `icon.png` 512 e
+`icon-64.png` usado na janela):
 
 ```powershell
 ./scripts/make-icon.ps1
 ```
 
-## Modos de execução (barra lateral)
+### Release
 
-A barra lateral traz o **Modo de execução** com três opções — cada uma guarda
+O workflow `.github/workflows/release.yml` corre em tags `v*`: valida que a tag
+coincide com a versão do `Cargo.toml`, corre os testes, compila o exe, o zip
+portátil e o instalador, e publica uma GitHub Release com os dois artefactos
+(`LinkedInAutoApply-Setup-<ver>.exe` e `linkedin-auto-apply-v<ver>-windows-x64.zip`).
+O `ci.yml` compila o instalador em cada PR/push para validar o `.iss` (sem
+publicar). Sem assinatura de código, o SmartScreen avisa no primeiro arranque.
+
+## Modos de execução (Sessão / Ritmo e limites)
+
+O seletor de modo vive no cartão **Sessão** do ecrã Início e no modal
+**Ritmo e limites** (barra lateral → «Editar…»). Tem três opções — cada uma guarda
 `dry_run`/`list_only` em `config.json` de imediato (não é preciso passar pela
 Configuração nem editar JSON) e é mostrada depois como *chip* na barra superior:
 
@@ -90,10 +136,11 @@ app. Enquanto a automação corre, o seletor fica desactivado.
 
 ## Primeira execução
 
-1. O app abre no **Fila** (workspace). Na barra lateral, em **Modo de
-   execução**, escolha **Apenas listar vagas** (ou **Dry run**) — ao clicar, a
-   escolha fica guardada.
-2. Em **Idioma e país**, escolha o idioma e o país. O país:
+1. O app abre no **Início** (dashboard). O cartão do próximo passo mostra o
+   que falta; o modo de execução escolhe-se no cartão **Sessão** à direita (ou
+   em **Ritmo e limites → Editar…**, na barra lateral) — a escolha fica
+   guardada de imediato. Use **Apenas listar** ou **Dry run**.
+2. No fundo da barra lateral, em **Idioma e país**, escolha o idioma e o país. O país:
    - filtra as pesquisas e as vagas processadas;
    - aplica automaticamente o prefixo telefónico ao número guardado;
    - define o formato esperado do código postal.
@@ -103,8 +150,9 @@ app. Enquanto a automação corre, o seletor fica desactivado.
    automático) ou cole URLs do LinkedIn (modo manual).
 5. Na aba **Respostas**, ajuste as respostas de texto/escolha e as palavras de
    exclusão.
-6. Clique em **Validar** e depois em **Iniciar automação**.
-7. Na primeira vez, o browser abre com um perfil vazio (`chrome-profile/`):
+6. Clique em **Validar** (no header) e depois em **Iniciar automação**.
+7. Na primeira vez, o browser abre com um perfil vazio
+   (`%LOCALAPPDATA%\LinkedInAutoApply\chrome-profile`):
    **faça login no LinkedIn nessa janela**. A sessão fica guardada.
 8. Com o modo **Apenas listar** ou **Dry run** o formulário pode ser preenchido
    até ao fim, mas nada é submetido. Confirme no CSV antes de mudar para
@@ -151,6 +199,7 @@ fechado antes de arrancar a app e é fechado no fim da execução.
 | `browser_path` | Vazio = deteta Brave/Chrome/Edge; ou caminho do executável. |
 | `user_data_dir` / `profile_directory` | Diretório de perfil. Pode ser o perfil normal do navegador (`...\Brave-Browser\User Data`) para reutilizar os logins existentes, ou um perfil dedicado. |
 | `language` / `country` | Idioma e país escolhidos. O país é obrigatório no modo automático. |
+| `theme` | Tema da interface: `"light"` (padrão) ou `"dark"`. Também se alterna no botão de tema do header. |
 | `city` / `postal_code` | Localização usada nas pesquisas. O código postal tem prioridade sobre a cidade. |
 | `keywords` | Palavras-chave do modo automático (uma por linha na UI). |
 | `auto_searches` | `true` gera pesquisas; `false` usa `searches`. |
@@ -163,8 +212,8 @@ fechado antes de arrancar a app e é fechado no fim da execução.
 | `min_delay_ms` / `max_delay_ms` | Pausa aleatória entre ações. |
 | `dry_run` | `true` = preenche e descarta no fim, sem submeter. |
 | `list_only` | `true` = apenas regista as vagas (`LISTED`), sem abrir formulários nem candidatar-se; não consome o limite diário e não exige CV. |
-| `log_file` | CSV de registo (padrão `applied.csv`). |
-| `screenshot_on_error` | Guarda PNG em `debug/` quando algo falha. |
+| `log_file` | CSV de registo (padrão `applied.csv`). Caminhos relativos resolvem contra a pasta de dados; absolutos ficam como estão. |
+| `screenshot_on_error` | Guarda PNG em `debug/` (dentro da pasta de dados) quando algo falha. |
 
 `interactive` é legado (o fluxo atual é todo na UI) e pode ser ignorado.
 
@@ -188,6 +237,21 @@ a pergunta entra na aba **Pendentes**. Ao gravar uma resposta:
 
 ## Ficheiros gerados
 
+Todos os dados vivem numa pasta própria do utilizador, independentemente do
+diretório de trabalho ou do atalho usado:
+
+- **Windows:** `%LOCALAPPDATA%\LinkedInAutoApply`
+- **Override:** variável de ambiente `LAA_DATA_DIR` (testes/instalação portátil)
+- **Fallback (não-Windows):** `./data`
+
+No primeiro arranque, se a pasta de dados ainda não tiver `config.json`, os
+ficheiros antigos encontrados no diretório de trabalho (`config.json`,
+`profile.json`, `pending_questions.json`, `applied.csv` e respetivos `.bak` e
+`chrome-profile/`) são migrados automaticamente (o `chrome-profile/` por
+`rename`, com cópia recursiva em fallback) e a UI mostra um aviso. Nada é
+sobrescrito. A pasta também aparece na secção **Dados**, com o botão
+**Abrir pasta**.
+
 | Ficheiro | Conteúdo |
 |---|---|
 | `config.json` | Configuração (pode conter caminhos pessoais). |
@@ -210,23 +274,28 @@ candidatada numa execução normal posterior.
 
 ```powershell
 cargo build                 # debug
-cargo test                  # 50 testes unitários + 10 de integração (60)
+cargo test                  # 88 testes unitários + 10 de integração (98)
 cargo build --release
 cargo fmt
-./scripts/make-icon.ps1     # regenera assets/icon.ico
+./scripts/make-icon.ps1     # regenera assets/icon.ico, icon.png e icon-64.png
 ./scripts/package.ps1       # zip de release
+iscc /DMyAppVersion=0.1.0 installer\linkedin-auto-apply.iss  # instalador
 ```
 
 CI: `.github/workflows/ci.yml` **na raiz do repositório** (Windows: build de
-todos os alvos, testes, build release e pacote). O zip é publicado como
-artefacto da CI; ainda não existe nenhum release publicado no GitHub.
+todos os alvos, testes, build release, pacote e compilação do instalador). O
+zip e o `Setup` são publicados como artefactos da CI. O workflow
+`.github/workflows/release.yml` publica a GitHub Release em tags `v*`.
 
 ## Arquitetura
 
 ```
-build.rs           → ícone e metadata do executável (Windows)
-src/main.rs        → arranque, carregamento tolerante de config/profile
-src/ui.rs          → ecrãs, editores, validação de formulário, thread da automação
+build.rs           → ícone, metadata e manifest Windows (DPI PerMonitorV2)
+installer/         → script Inno Setup do instalador Windows
+src/main.rs        → arranque, migração de dados, ícone da janela, config/profile tolerantes
+src/paths.rs       → pasta de dados (%LOCALAPPDATA%\LinkedInAutoApply), resolução de caminhos e migração
+src/ui.rs          → shell (sidebar, header, modais), fila, docs, validação, thread da automação
+src/dashboard.rs   → ecrã Início: prontidão (checklist), agregações diárias e cartões
 src/theme.rs       → design system (cores, tipografia, componentes egui)
 src/file_picker.rs → seletor nativo de PDF (GetOpenFileNameW)
 src/browser.rs     → BrowserSession/CDP, lançamento, eval JS, upload, screenshots

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 /// Grava um ficheiro de forma atómica: escreve num temporário na mesma pasta
 /// e só depois substitui o destino. Evita JSON truncado a meio de uma escrita.
-pub fn write_atomic(path: &str, bytes: &[u8]) -> Result<()> {
-    let target = Path::new(path);
+pub fn write_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> Result<()> {
+    let target = path.as_ref();
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -34,8 +34,8 @@ fn temp_path(target: &Path) -> PathBuf {
 
 /// Copia o ficheiro atual para `<nome>.bak` antes de uma gravação.
 /// Devolve o caminho do backup, se existia algo para copiar.
-pub fn backup(path: &str) -> Result<Option<PathBuf>> {
-    let source = Path::new(path);
+pub fn backup(path: impl AsRef<Path>) -> Result<Option<PathBuf>> {
+    let source = path.as_ref();
     if !source.exists() {
         return Ok(None);
     }
@@ -51,10 +51,10 @@ pub fn backup(path: &str) -> Result<Option<PathBuf>> {
 }
 
 /// Serializa e guarda JSON com backup prévio + escrita atómica.
-pub fn save_json<T: Serialize + ?Sized>(path: &str, value: &T) -> Result<()> {
+pub fn save_json<T: Serialize + ?Sized>(path: impl AsRef<Path>, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value).context("serializando JSON")?;
-    backup(path)?;
-    write_atomic(path, &bytes)
+    backup(&path)?;
+    write_atomic(&path, &bytes)
 }
 
 /// Carrega JSON tolerante a falhas.
@@ -63,10 +63,12 @@ pub fn save_json<T: Serialize + ?Sized>(path: &str, value: &T) -> Result<()> {
 /// - Ficheiro inválido: move-o para `<nome>.invalid-<timestamp>.bak`, devolve
 ///   o default e uma mensagem explicativa para a UI. Nunca apaga sem deixar
 ///   uma cópia recuperável.
-pub fn load_json_report<T>(path: &str) -> (T, Option<String>)
+pub fn load_json_report<T>(path: impl AsRef<Path>) -> (T, Option<String>)
 where
     T: DeserializeOwned + Default,
 {
+    let path = path.as_ref();
+    let display = path.display();
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -75,7 +77,7 @@ where
         Err(e) => {
             return (
                 T::default(),
-                Some(format!("Não foi possível ler {path}: {e}")),
+                Some(format!("Não foi possível ler {display}: {e}")),
             );
         }
     };
@@ -88,13 +90,13 @@ where
                 Ok(()) => format!("A cópia inválida ficou em {}", backup.display()),
                 Err(rename_err) => format!(
                     "Não foi possível guardar uma cópia de segurança ({rename_err}). \
-                     Corrija ou remova {path} manualmente."
+                     Corrija ou remova {display} manualmente."
                 ),
             };
             (
                 T::default(),
                 Some(format!(
-                    "{path} contém JSON inválido ({e}). {backup_note} \
+                    "{display} contém JSON inválido ({e}). {backup_note} \
                      O app arrancou com os valores por omissão."
                 )),
             )
@@ -102,8 +104,8 @@ where
     }
 }
 
-fn invalid_backup_path(path: &str) -> PathBuf {
-    let p = Path::new(path);
+fn invalid_backup_path(path: &Path) -> PathBuf {
+    let p = path;
     let file_name = p.file_name().and_then(|s| s.to_str()).unwrap_or("dados");
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     p.with_file_name(format!("{file_name}.invalid-{stamp}.bak"))
@@ -191,7 +193,7 @@ mod tests {
     #[test]
     fn missing_file_is_not_an_error() {
         let path = temp_file("missing");
-        let (value, report) = load_json_report::<Dummy>(&path.to_string_lossy());
+        let (value, report) = load_json_report::<Dummy>(&path);
         assert_eq!(value, Dummy::default());
         assert!(report.is_none());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
