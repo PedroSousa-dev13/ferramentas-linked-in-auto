@@ -91,15 +91,15 @@ Criar um zip de distribuição (executável + README + ficheiros de exemplo):
 
 ```powershell
 ./scripts/package.ps1
-# resultado: dist\linkedin-auto-apply-v0.1.2-windows-x64.zip
+# resultado: dist\linkedin-auto-apply-v0.1.3-windows-x64.zip
 ```
 
 Criar o instalador Windows (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php),
 com `ISCC.exe` no PATH ou em `C:\Program Files (x86)\Inno Setup 6`):
 
 ```powershell
-iscc /DMyAppVersion=0.1.2 installer\linkedin-auto-apply.iss
-# resultado: dist\LinkedInAutoApply-Setup-0.1.2.exe
+iscc /DMyAppVersion=0.1.3 installer\linkedin-auto-apply.iss
+# resultado: dist\LinkedInAutoApply-Setup-0.1.3.exe
 ```
 
 O instalador é por-utilizador (não pede admin), instala em
@@ -158,9 +158,12 @@ app. Enquanto a automação corre, o seletor fica desactivado.
 5. Na aba **Respostas**, ajuste as respostas de texto/escolha e as palavras de
    exclusão.
 6. Clique em **Validar** (no header) e depois em **Iniciar automação**.
-7. Na primeira vez, o browser abre com um perfil vazio
-   (`%LOCALAPPDATA%\LinkedInAutoApply\chrome-profile`):
-   **faça login no LinkedIn nessa janela**. A sessão fica guardada.
+7. Por omissão a app abre o browser com o **perfil onde já tens sessão do
+   LinkedIn** (Brave/Chrome/Edge detetados automaticamente) — não precisas de
+   fazer login. **Fecha todas as janelas desse navegador antes de iniciar**; o
+   perfil só suporta uma instância e a app fecha o browser no fim. A opção
+   **Reutilizar sessão guardada** na secção **Dados** permite voltar ao perfil
+   dedicado (`user_data_dir`) e fazer login nessa janela.
 8. Com o modo **Apenas listar** ou **Dry run** o formulário pode ser preenchido
    até ao fim, mas nada é submetido. Confirme no CSV antes de mudar para
    **Envio real**.
@@ -203,6 +206,7 @@ fechado antes de arrancar a app e é fechado no fim da execução.
 | Campo | Significado |
 |---|---|
 | `launch_browser` | `true`: o app abre o browser. `false`: liga-se a um browser já aberto na porta `cdp_port`. |
+| `use_browser_session` | `true` (padrão): abre o perfil normal do Brave/Chrome/Edge com os logins/cookies do LinkedIn; `false`: usa `user_data_dir` (perfil dedicado). |
 | `browser_path` | Vazio = deteta Brave/Chrome/Edge; ou caminho do executável. |
 | `user_data_dir` / `profile_directory` | Diretório de perfil. Pode ser o perfil normal do navegador (`...\Brave-Browser\User Data`) para reutilizar os logins existentes, ou um perfil dedicado. |
 | `language` / `country` | Idioma e país escolhidos. O país é obrigatório no modo automático. |
@@ -286,12 +290,12 @@ listadas** na secção **Pesquisas**.
 
 ```powershell
 cargo build                 # debug
-cargo test                  # 87 testes unitários + 10 de integração (97)
+cargo test                  # 88 testes unitários + 10 de integração (98)
 cargo build --release
 cargo fmt
 ./scripts/make-icon.ps1     # regenera assets/icon.ico, icon.png e icon-64.png
 ./scripts/package.ps1       # zip de release
-iscc /DMyAppVersion=0.1.2 installer\linkedin-auto-apply.iss  # instalador
+iscc /DMyAppVersion=0.1.3 installer\linkedin-auto-apply.iss  # instalador
 ```
 
 CI: `.github/workflows/ci.yml` **na raiz do repositório** (Windows: build de
@@ -365,4 +369,4 @@ anexa CV se necessário → **Submit** (se `dry_run: false`) → CSV → delay.
 | Perfil bloqueado / browser não abre | Feche processos `chrome`/`msedge` antigos ou apague `chrome-profile/SingletonLock`. |
 | Nenhuma vaga processada | País sem pesquisas correspondentes, palavras-chave vazias ou modo manual sem URLs do país. A validação indica o motivo. |
 | `NEEDS_ANSWERS` repetido | Responda na aba **Pendentes** ou ajuste os `match` em **Respostas**. |
-| Login perdido | O perfil dedicado não guardou a sessão; repita o login na janela do app. |
+| Login perdido | O perfil com sessão expirou; abre o browser normal e faz login uma vez, ou desativa "Reutilizar sessão guardada" e usa o perfil dedicado. |

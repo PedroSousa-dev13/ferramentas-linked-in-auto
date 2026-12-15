@@ -8,6 +8,7 @@
 //! com [`crate::validation`], persiste com [`crate::persist`] e lança a thread
 //! que corre o fluxo do LinkedIn. Todo o estado visual vive em [`UiState`].
 
+use crate::browser;
 use crate::config::{Config, SearchProfile};
 use crate::countries;
 use crate::file_picker;
@@ -285,6 +286,8 @@ pub struct UiState {
     pub language: String,
     pub country: String,
     pub show_language_country: bool,
+    /// Abrir o browser com o perfil que já tem a sessão do LinkedIn.
+    pub use_browser_session: bool,
     /// Primeiro arranque: idioma/país ainda não escolhidos.
     pub first_run: bool,
 
@@ -360,6 +363,7 @@ impl Default for UiState {
             language: String::new(),
             country: String::new(),
             show_language_country: false,
+            use_browser_session: true,
             first_run: false,
             dark_mode: false,
             pending: PendingStore::default(),
@@ -466,6 +470,7 @@ impl App {
         state.searches_text = cfg.searches.join("\n");
         state.auto_searches = cfg.auto_searches;
         state.remote_only = cfg.remote_only;
+        state.use_browser_session = cfg.use_browser_session;
         state.skip_already_listed = cfg.skip_already_listed;
         state.max_pages = cfg.max_pages_per_search.max(1).to_string();
         // A localização das pesquisas vive em config.json. Nunca é preenchida
@@ -2341,6 +2346,54 @@ impl App {
             }
         });
 
+        let session_hint = browser::saved_session_profile(&self.cfg)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| {
+                l(
+                    "Perfil não detetado: será usado o perfil configurado (user_data_dir).",
+                    "Profile not detected: the configured profile will be used (user_data_dir).",
+                )
+                .to_string()
+            });
+        ui.add_space(12.0);
+        theme::card_ui(ui, |ui| {
+            theme::section_title(ui, l("Navegador e sessão", "Browser & session"));
+            theme::caption(
+                ui,
+                l(
+                    "Abre o navegador com o perfil onde já iniciaste sessão no LinkedIn.",
+                    "Opens the browser with the profile where you are already logged in to LinkedIn.",
+                ),
+            );
+            ui.add_space(10.0);
+            let mut use_session = self.state.use_browser_session;
+            theme::switch(
+                ui,
+                &mut use_session,
+                l("Reutilizar sessão guardada", "Reuse saved session"),
+            );
+            self.state.use_browser_session = use_session;
+
+            ui.add_space(6.0);
+            if use_session {
+                theme::caption(ui, session_hint);
+            } else {
+                theme::caption(ui, l(
+                    "Será usado o perfil dedicado de config.json (user_data_dir) — precisas de fazer login nessa janela.",
+                    "The dedicated profile from config.json will be used (user_data_dir) — you will need to log in there.",
+                ));
+            }
+            ui.add_space(8.0);
+            theme::notice(
+                ui,
+                l(
+                    "Fecha todas as janelas desse navegador antes de iniciar: o perfil só suporta uma instância e a app fecha o browser no fim.",
+                    "Close all windows of that browser before starting: the profile supports one instance only and the app closes the browser at the end.",
+                ),
+                t::WARNING(),
+            );
+        });
+
         ui.add_space(12.0);
         theme::card_ui(ui, |ui| {
             theme::section_title(ui, l("Dados pessoais", "Personal data"));
@@ -4003,6 +4056,7 @@ fn config_from_state(state: &UiState, base: &Config) -> Config {
     cfg.searches = split_lines(&state.searches_text);
     cfg.auto_searches = state.auto_searches;
     cfg.remote_only = state.remote_only;
+    cfg.use_browser_session = state.use_browser_session;
     cfg.skip_already_listed = state.skip_already_listed;
     cfg.max_pages_per_search = state.max_pages.trim().parse::<u32>().unwrap_or(0);
     cfg.max_applications_per_day = state.max_per_day.trim().parse::<u32>().unwrap_or(0);

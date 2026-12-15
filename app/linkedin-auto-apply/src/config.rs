@@ -21,6 +21,9 @@ pub struct Config {
     /// true = o próprio app abre o navegador (perfil dedicado em user_data_dir).
     /// false = conecta num navegador que VOCÊ abriu antes com --remote-debugging-port=cdp_port
     pub launch_browser: bool,
+    /// Reutilizar o perfil normal do navegador com os logins/cookies guardados.
+    #[serde(default = "default_true")]
+    pub use_browser_session: bool,
     /// Porta de debug usada quando launch_browser = false
     pub cdp_port: u16,
     /// Caminho do executável Chromium. Vazio = detecta Chrome/Edge/Brave automaticamente.
@@ -92,6 +95,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             launch_browser: true,
+            use_browser_session: true,
             cdp_port: 9222,
             browser_path: String::new(),
             user_data_dir: "chrome-profile".into(),
@@ -152,6 +156,7 @@ mod tests {
         let legacy: Config = serde_json::from_str("{}").unwrap();
         assert!(legacy.search_profiles.is_empty());
         assert!(legacy.dry_run);
+        assert!(legacy.use_browser_session);
         // Config antiga sem `theme`/`skip_already_listed` continua válida.
         assert_eq!(legacy.theme, "");
         assert!(legacy.skip_already_listed);

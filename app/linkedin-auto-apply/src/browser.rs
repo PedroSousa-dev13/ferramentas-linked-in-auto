@@ -73,6 +73,14 @@ fn default_user_data_dir(exe: &str) -> Option<PathBuf> {
     Some(PathBuf::from(local).join(rel))
 }
 
+/// Perfil normal do browser com os logins/cookies do utilizador, se existir.
+/// Usado por omissão para não pedir login no LinkedIn a cada execução.
+pub fn saved_session_profile(config: &Config) -> Option<PathBuf> {
+    let exe = detect_browser(&config.browser_path).ok()?;
+    let dir = default_user_data_dir(&exe)?;
+    dir.is_dir().then_some(dir)
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| {
         p.to_string_lossy()
@@ -200,7 +208,16 @@ fn kill_tree(child: &mut Child) {
 /// O `Child` é devolvido para que o app possa encerrar o processo no fim.
 fn launch_and_discover(config: &Config, locale: &str) -> Result<(String, Child)> {
     let exe = detect_browser(&config.browser_path)?;
-    let configured_dir = abs_path(&config.user_data_dir);
+    // Por omissão abre o perfil com os logins do utilizador. Se não for
+    // detetado (browser customizado ou perfil ainda não criado), usa o
+    // `user_data_dir` configurado — tipicamente o perfil dedicado da app.
+    let configured_dir = if config.use_browser_session {
+        default_user_data_dir(&exe)
+            .filter(|dir| dir.is_dir())
+            .unwrap_or_else(|| abs_path(&config.user_data_dir))
+    } else {
+        abs_path(&config.user_data_dir)
+    };
     std::fs::create_dir_all(&configured_dir)
         .with_context(|| format!("criando diretório de perfil {}", configured_dir.display()))?;
     let udd = debug_compatible_profile(&configured_dir, &exe)?;
@@ -479,4 +496,30 @@ pub async fn screenshot(page: &Page, prefix: &str) -> Result<()> {
     std::fs::write(&name, bytes)?;
     println!("📸 screenshot salvo em {}", name.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_default_profile_dirs() {
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let root = PathBuf::from(local);
+        assert_eq!(
+            default_user_data_dir(
+                "C://Program Files//BraveSoftware//Brave-Browser//Application//brave.exe"
+            ),
+            Some(root.join(r"BraveSoftware\Brave-Browser\User Data"))
+        );
+        assert_eq!(
+            default_user_data_dir("C://Program Files//Google//Chrome//Application//chrome.exe"),
+            Some(root.join(r"Google\Chrome\User Data"))
+        );
+        assert_eq!(
+            default_user_data_dir("C://Program Files//Microsoft//Edge//Application//msedge.exe"),
+            Some(root.join(r"Microsoft\Edge\User Data"))
+        );
+        assert_eq!(default_user_data_dir("C://apps//custom.exe"), None);
+    }
 }

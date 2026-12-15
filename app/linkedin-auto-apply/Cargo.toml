@@ -1,6 +1,6 @@
 [package]
 name = "linkedin-auto-apply"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "Candidaturas automáticas (Easy Apply) no LinkedIn via CDP - desktop nativo"
 
