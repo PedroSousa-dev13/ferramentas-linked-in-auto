@@ -262,6 +262,7 @@ pub struct UiState {
     pub searches_text: String,
     pub auto_searches: bool,
     pub remote_only: bool,
+    pub skip_already_listed: bool,
     pub max_pages: String,
     pub city: String,
     pub postal_code: String,
@@ -284,6 +285,8 @@ pub struct UiState {
     pub language: String,
     pub country: String,
     pub show_language_country: bool,
+    /// Primeiro arranque: idioma/país ainda não escolhidos.
+    pub first_run: bool,
 
     // tema da interface (claro/escuro)
     pub dark_mode: bool,
@@ -342,6 +345,7 @@ impl Default for UiState {
             searches_text: String::new(),
             auto_searches: true,
             remote_only: false,
+            skip_already_listed: true,
             max_pages: "3".into(),
             city: String::new(),
             postal_code: String::new(),
@@ -356,6 +360,7 @@ impl Default for UiState {
             language: String::new(),
             country: String::new(),
             show_language_country: false,
+            first_run: false,
             dark_mode: false,
             pending: PendingStore::default(),
             pending_answers: Vec::new(),
@@ -398,11 +403,14 @@ impl App {
         theme::apply_theme(&cc.egui_ctx);
 
         let pending = PendingStore::load(paths::pending_path());
+        let needs_setup = cfg.language.trim().is_empty() || cfg.country.trim().is_empty();
         let mut state = UiState {
             pending_answers: vec![String::new(); pending.items.len()],
             pending,
             data_notice,
             dark_mode: theme_mode == theme::ThemeMode::Dark,
+            show_language_country: needs_setup,
+            first_run: needs_setup,
             ..Default::default()
         };
 
@@ -458,6 +466,7 @@ impl App {
         state.searches_text = cfg.searches.join("\n");
         state.auto_searches = cfg.auto_searches;
         state.remote_only = cfg.remote_only;
+        state.skip_already_listed = cfg.skip_already_listed;
         state.max_pages = cfg.max_pages_per_search.max(1).to_string();
         // A localização das pesquisas vive em config.json. Nunca é preenchida
         // a partir da resposta "city" do perfil: são conceitos diferentes e
@@ -783,13 +792,8 @@ impl App {
             self.state.nav = NavSection::Dados;
             self.state.show_errors = true;
             self.state.validation_open = true;
-            self.state.message = Some((
-                format!(
-                    "Corrija {} erro(s) antes de iniciar.",
-                    report.errors.len() + if pages_ok { 0 } else { 1 }
-                ),
-                true,
-            ));
+            let message = validation_message(&report, pages_ok);
+            self.state.message = Some((message, true));
             return;
         }
         let Some(log) = self.log.clone() else {
@@ -1284,17 +1288,20 @@ impl App {
             ui.add_space(8.0);
         }
 
+        // Painel de validação no topo, antes do conteúdo da secção: os erros
+        // têm de aparecer sem precisar de scroll.
+        let validation_open = self.state.validation_open;
+        if validation_open {
+            let report = self.config_validation();
+            validation_panel(ui, &report, || self.state.validation_open = false);
+            ui.add_space(8.0);
+        }
+
         match self.state.nav {
             NavSection::Inicio => self.render_inicio(ui),
             NavSection::Fila => self.render_fila(ui),
             NavSection::Pendentes => self.render_pending_center(ui),
             _ => self.render_docs(ui),
-        }
-
-        let validation_open = self.state.validation_open;
-        if validation_open {
-            let report = self.config_validation();
-            validation_panel(ui, &report, || self.state.validation_open = false);
         }
     }
 
@@ -2040,8 +2047,19 @@ impl App {
     fn render_language_modal(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut close_clicked = false;
+        let mut finish_clicked = false;
+        let first_run = self.state.first_run;
 
-        egui::Window::new(l("Idioma e país", "Language and country"))
+        let title = if first_run {
+            format!(
+                "{} · {}",
+                l("Configuração inicial", "Initial setup"),
+                l("Idioma e país", "Language and country")
+            )
+        } else {
+            l("Idioma e país", "Language and country").to_string()
+        };
+        egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -2050,10 +2068,17 @@ impl App {
                 ui.set_width(400.0);
                 theme::caption(
                     ui,
-                    l(
-                        "Estes filtros ajustam as pesquisas, o idioma do navegador e o preenchimento.",
-                        "These filters adjust the searches, the browser language and the form filling.",
-                    ),
+                    if first_run {
+                        l(
+                            "Escolha o idioma e o país antes de começar: definem as pesquisas, o idioma do navegador e o preenchimento.",
+                            "Choose the language and country before starting: they set the searches, browser language and form filling.",
+                        )
+                    } else {
+                        l(
+                            "Estes filtros ajustam as pesquisas, o idioma do navegador e o preenchimento.",
+                            "These filters adjust the searches, the browser language and the form filling.",
+                        )
+                    },
                 );
                 ui.add_space(14.0);
 
@@ -2109,19 +2134,71 @@ impl App {
                     theme::caption(ui, format!("{} {}  {} {}", l("Prefixo telefonico", "Phone prefix"), dial, l("e codigo postal", "& postal code"), postal));
                 }
 
+                let ready = !self.state.language.trim().is_empty()
+                    && !self.state.country.trim().is_empty();
                 ui.add_space(20.0);
                 ui.horizontal(|ui| {
-                    if theme::primary_button(ui, l("Concluir", "Done"), true).clicked() {
+                    if theme::primary_button(
+                        ui,
+                        l("Concluir", "Done"),
+                        ready,
+                    )
+                    .clicked()
+                    {
                         close_clicked = true;
+                        finish_clicked = true;
                     }
-                    if theme::ghost_button(ui, l("Cancelar", "Cancel"), true).clicked() {
+                    if !first_run && theme::ghost_button(ui, l("Cancelar", "Cancel"), true).clicked()
+                    {
                         close_clicked = true;
                     }
                 });
+                if first_run && !ready {
+                    ui.add_space(6.0);
+                    theme::caption(
+                        ui,
+                        l(
+                            "Selecione o idioma e o país para continuar.",
+                            "Select both the language and country to continue.",
+                        ),
+                    );
+                }
             });
 
+        if finish_clicked {
+            self.persist_language_country();
+            self.state.first_run = false;
+        }
         if !open || close_clicked {
-            self.state.show_language_country = false;
+            self.state.show_language_country = self.state.first_run;
+        }
+    }
+
+    /// Guarda idioma/país de imediato (usado no primeiro arranque e no modal).
+    fn persist_language_country(&mut self) {
+        let mut cfg = self.build_config();
+        cfg.language = self.state.language.trim().to_string();
+        cfg.country = self.state.country.trim().to_string();
+        match persist::save_json(paths::config_path(), &cfg) {
+            Ok(()) => {
+                self.cfg = cfg;
+                self.state.message = Some((
+                    l("Idioma e país guardados.", "Language and country saved.").into(),
+                    false,
+                ));
+            }
+            Err(error) => {
+                self.state.message = Some((
+                    format!(
+                        "{} {error}",
+                        l(
+                            "Não foi possível guardar idioma/país:",
+                            "Could not save language/country:"
+                        )
+                    ),
+                    true,
+                ));
+            }
         }
     }
 
@@ -2697,6 +2774,23 @@ impl App {
                 l("Apenas vagas remotas", "Remote jobs only"),
             );
             self.state.remote_only = remote;
+
+            ui.add_space(10.0);
+            let mut skip_listed = self.state.skip_already_listed;
+            theme::switch(
+                ui,
+                &mut skip_listed,
+                l("Ignorar vagas já listadas", "Skip already listed jobs"),
+            );
+            self.state.skip_already_listed = skip_listed;
+            ui.label(
+                RichText::new(l(
+                    "Vagas registadas em execuções anteriores não voltam a aparecer; só são listadas as novas.",
+                    "Jobs logged in previous runs no longer appear; only new ones are listed.",
+                ))
+                .size(10.5)
+                .color(t::MUTED()),
+            );
 
             ui.add_space(14.0);
             ui.horizontal(|ui| {
@@ -3595,7 +3689,10 @@ async fn execute_run(
 
     let (sent_today, processed) = {
         let guard = log.lock().await;
-        (guard.count_today(), guard.processed_ids(cfg.dry_run))
+        (
+            guard.count_today(),
+            guard.processed_ids_ex(cfg.dry_run, cfg.skip_already_listed),
+        )
     };
     let mut state = linkedin::RunState {
         processed,
@@ -3798,6 +3895,29 @@ fn banner(ui: &mut egui::Ui, text: &str, color: Color32) -> bool {
     dismissed
 }
 
+/// Mensagem de arranque bloqueado: mostra a contagem **e os erros concretos**,
+/// para o utilizador não ter de adivinhar o que corrigir.
+fn validation_message(report: &ValidationReport, pages_ok: bool) -> String {
+    let error_count = report.errors.len() + if pages_ok { 0 } else { 1 };
+    let mut details = report.errors_text();
+    if !pages_ok {
+        if !details.is_empty() {
+            details.push('\n');
+        }
+        details.push_str(l(
+            "O número de páginas por pesquisa deve estar entre 1 e 50.",
+            "Pages per search must be between 1 and 50.",
+        ));
+    }
+    let headline = format!(
+        "{} {} {}:",
+        l("Corrija", "Fix"),
+        error_count,
+        l("erro(s) antes de iniciar", "error(s) before starting")
+    );
+    format!("{headline}\n{details}")
+}
+
 fn validation_panel(ui: &mut egui::Ui, report: &ValidationReport, mut close: impl FnMut()) {
     theme::card_ui(ui, |ui| {
         ui.horizontal(|ui| {
@@ -3883,6 +4003,7 @@ fn config_from_state(state: &UiState, base: &Config) -> Config {
     cfg.searches = split_lines(&state.searches_text);
     cfg.auto_searches = state.auto_searches;
     cfg.remote_only = state.remote_only;
+    cfg.skip_already_listed = state.skip_already_listed;
     cfg.max_pages_per_search = state.max_pages.trim().parse::<u32>().unwrap_or(0);
     cfg.max_applications_per_day = state.max_per_day.trim().parse::<u32>().unwrap_or(0);
     cfg.application_interval_ms = state
@@ -4212,6 +4333,24 @@ mod tests {
         state.max_per_day = "10".into();
         state.max_pages = "3".into();
         state
+    }
+
+    #[test]
+    fn validation_message_lists_concrete_errors() {
+        crate::i18n::set_english(false);
+        let mut report = ValidationReport::default();
+        report.error("Escolha um país (Idioma e País) para gerar as pesquisas.");
+        report.error("Código postal inválido.");
+        let message = validation_message(&report, true);
+        assert!(message.contains("Corrija 2 erro(s)"), "{message}");
+        assert!(
+            message.contains("Escolha um país") && message.contains("Código postal inválido"),
+            "{message}"
+        );
+
+        let with_pages = validation_message(&report, false);
+        assert!(with_pages.contains("Corrija 3 erro(s)"), "{with_pages}");
+        assert!(with_pages.contains("páginas por pesquisa"), "{with_pages}");
     }
 
     #[test]

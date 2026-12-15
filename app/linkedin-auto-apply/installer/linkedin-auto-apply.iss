@@ -5,10 +5,10 @@
 ; {localappdata}\LinkedInAutoApply e NÃO são apagados na desinstalação.
 ;
 ; Compilar (a partir de app/linkedin-auto-apply):
-;   iscc /DMyAppVersion=0.1.1 installer\linkedin-auto-apply.iss
+;   iscc /DMyAppVersion=0.1.2 installer\linkedin-auto-apply.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.1"
+  #define MyAppVersion "0.1.2"
 #endif
 
 #define MyAppName "LinkedIn Auto Apply"

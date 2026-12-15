@@ -39,6 +39,11 @@ com um navegador real controlado por CDP (Chrome DevTools Protocol).
   `{{phone}}`, etc.
 - **Janela maximizada com bordas** ao abrir (não é fullscreen sem molduras);
   o executável release é GUI (não abre janela de terminal).
+- **Idioma e país logo no arranque** quando ainda não estão escolhidos: a janela
+  abre com o diálogo de configuração inicial e só conclui com ambos selecionados
+  (a escolha fica guardada de imediato em `config.json`).
+- **Validação legível:** ao iniciar, a mensagem lista os erros concretos e o
+  painel de validação aparece no topo da secção.
 - **Tema claro e escuro**: botão de tema no header (lua/sol) alterna na hora e
   guarda a escolha em `config.json` (`theme: "light" | "dark"`).
 - **Nítido em 4K**: o executável leva um manifest Windows com DPI awareness
@@ -86,15 +91,15 @@ Criar um zip de distribuição (executável + README + ficheiros de exemplo):
 
 ```powershell
 ./scripts/package.ps1
-# resultado: dist\linkedin-auto-apply-v0.1.1-windows-x64.zip
+# resultado: dist\linkedin-auto-apply-v0.1.2-windows-x64.zip
 ```
 
 Criar o instalador Windows (requer [Inno Setup 6](https://jrsoftware.org/isinfo.php),
 com `ISCC.exe` no PATH ou em `C:\Program Files (x86)\Inno Setup 6`):
 
 ```powershell
-iscc /DMyAppVersion=0.1.1 installer\linkedin-auto-apply.iss
-# resultado: dist\LinkedInAutoApply-Setup-0.1.1.exe
+iscc /DMyAppVersion=0.1.2 installer\linkedin-auto-apply.iss
+# resultado: dist\LinkedInAutoApply-Setup-0.1.2.exe
 ```
 
 O instalador é por-utilizador (não pede admin), instala em
@@ -214,6 +219,7 @@ fechado antes de arrancar a app e é fechado no fim da execução.
 | `min_delay_ms` / `max_delay_ms` | Pausa aleatória entre ações. |
 | `dry_run` | `true` = preenche e descarta no fim, sem submeter. |
 | `list_only` | `true` = apenas regista as vagas (`LISTED`), sem abrir formulários nem candidatar-se; não consome o limite diário e não exige CV. |
+| `skip_already_listed` | `true` (padrão) = ignora vagas já registadas como `LISTED` em execuções anteriores, mostrando só as novas. Desative para voltar a processar vagas já listadas. |
 | `log_file` | CSV de registo (padrão `applied.csv`). Caminhos relativos resolvem contra a pasta de dados; absolutos ficam como estão. |
 | `screenshot_on_error` | Guarda PNG em `debug/` (dentro da pasta de dados) quando algo falha. |
 
@@ -271,19 +277,21 @@ Estes ficheiros estão no `.gitignore`; os exemplos `config.example.json` e
 
 Estados do CSV: `SENT`, `DRY_RUN`, `LISTED`, `SKIPPED_ALREADY_APPLIED`,
 `SKIPPED_KEYWORD`, `SKIPPED_COUNTRY`, `NO_EASY_APPLY`, `NEEDS_ANSWERS`,
-`FAILED`. `LISTED` (modo "apenas listar") não deduplica: a vaga pode ser
-candidatada numa execução normal posterior.
+`FAILED`. Por omissão, `LISTED` também deduplica entre execuções
+(`skip_already_listed: true`): só aparecem vagas ainda não vistas. Se quiser
+candidatar-se depois a uma vaga que já listou, desactive **Ignorar vagas já
+listadas** na secção **Pesquisas**.
 
 ## Comandos
 
 ```powershell
 cargo build                 # debug
-cargo test                  # 86 testes unitários + 10 de integração (96)
+cargo test                  # 87 testes unitários + 10 de integração (97)
 cargo build --release
 cargo fmt
 ./scripts/make-icon.ps1     # regenera assets/icon.ico, icon.png e icon-64.png
 ./scripts/package.ps1       # zip de release
-iscc /DMyAppVersion=0.1.1 installer\linkedin-auto-apply.iss  # instalador
+iscc /DMyAppVersion=0.1.2 installer\linkedin-auto-apply.iss  # instalador
 ```
 
 CI: `.github/workflows/ci.yml` **na raiz do repositório** (Windows: build de

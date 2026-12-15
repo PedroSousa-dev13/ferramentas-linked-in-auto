@@ -19,6 +19,7 @@
   "list_only": false,
   "log_file": "applied.csv",
   "screenshot_on_error": true,
+  "skip_already_listed": true,
   "interactive": true,
   "resume_path": "",
   "application_interval_ms": 900000,

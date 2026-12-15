@@ -264,14 +264,26 @@ impl Logger {
     /// IDs que não devem ser processados outra vez.
     ///
     /// `dry_run` ativo também deduplica DRY_RUN; numa execução real, vagas que
-    /// só foram vistas em dry run voltam a ser tentadas.
+    /// só foram vistas em dry run voltam a ser tentadas. `LISTED` entra só
+    /// quando `include_listed` é true (opção "Ignorar vagas já listadas").
     pub fn processed_ids(&self, include_dry_run: bool) -> std::collections::HashSet<String> {
+        self.processed_ids_ex(include_dry_run, false)
+    }
+
+    /// Como [`Self::processed_ids`], mas inclui também as vagas `LISTED` quando
+    /// pedido — permite mostrar apenas vagas novas entre execuções.
+    pub fn processed_ids_ex(
+        &self,
+        include_dry_run: bool,
+        include_listed: bool,
+    ) -> std::collections::HashSet<String> {
         self.read_records()
             .into_iter()
             .filter(|r| {
                 r.status == "SENT"
                     || r.status == "SKIPPED_ALREADY_APPLIED"
                     || (include_dry_run && r.status == "DRY_RUN")
+                    || (include_listed && r.status == "LISTED")
             })
             .filter(|r| !r.job_id.trim().is_empty())
             .map(|r| r.job_id)
@@ -534,9 +546,12 @@ mod tests {
         assert_eq!(stats.skipped.get("SKIPPED_KEYWORD"), Some(&1));
         // 2 enviadas em 4 tentativas (2 SENT + 1 FAILED + 1 NEEDS_ANSWERS).
         assert!((stats.success_rate() - 0.5).abs() < f32::EPSILON);
-        // LISTED nunca deduplica: a vaga pode ser candidatada mais tarde.
+        // LISTED só deduplica quando a opção "Ignorar vagas já listadas" está ativa.
         assert!(!logger.processed_ids(true).contains("10"));
         assert!(!logger.processed_ids(false).contains("10"));
+        assert!(logger.processed_ids_ex(true, true).contains("10"));
+        assert!(logger.processed_ids_ex(false, true).contains("10"));
+        assert!(!logger.processed_ids_ex(false, false).contains("10"));
 
         let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
     }

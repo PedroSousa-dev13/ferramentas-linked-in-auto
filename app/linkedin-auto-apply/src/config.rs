@@ -79,6 +79,13 @@ pub struct Config {
     /// Presets nomeados de pesquisas, geridos na aba Pesquisas.
     #[serde(default)]
     pub search_profiles: Vec<SearchProfile>,
+    /// Ignorar vagas já registadas como LISTED em execuções anteriores.
+    #[serde(default = "default_true")]
+    pub skip_already_listed: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -110,6 +117,7 @@ impl Default for Config {
             city: String::new(),
             postal_code: String::new(),
             search_profiles: Vec::new(),
+            skip_already_listed: true,
         }
     }
 }
@@ -144,5 +152,9 @@ mod tests {
         let legacy: Config = serde_json::from_str("{}").unwrap();
         assert!(legacy.search_profiles.is_empty());
         assert!(legacy.dry_run);
+        // Config antiga sem `theme`/`skip_already_listed` continua válida.
+        assert_eq!(legacy.theme, "");
+        assert!(legacy.skip_already_listed);
+        assert_eq!(Config::default().theme, "light");
     }
 }
