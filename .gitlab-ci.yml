@@ -1,0 +1,23 @@
+stages:
+  - frontend
+  - quality
+
+frontend-build:
+  stage: frontend
+  image: oven/bun:1
+  script:
+    - cd app/desktop-v2
+    - bun install
+    - bun run typecheck
+    - bun run build
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+rust-fmt:
+  stage: quality
+  image: rust:1-bookworm
+  script:
+    - rustup component add rustfmt
+    - cargo fmt --manifest-path app/linkedin-auto-apply/Cargo.toml --all --check
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
