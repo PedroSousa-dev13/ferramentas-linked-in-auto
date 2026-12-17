@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    name: Windows · build e testes
+  core:
+    name: Núcleo Rust · build e testes
     runs-on: windows-latest
     defaults:
       run:
@@ -28,42 +28,51 @@ jobs:
         with:
           workspaces: app/linkedin-auto-apply -> target
 
-      - name: Build (todos os alvos)
-        run: cargo build --all-targets --locked
-
       - name: Testes
-        run: cargo test --locked
+        run: cargo test
 
-      - name: Build release
-        run: cargo build --release --locked
+      - name: Build (biblioteca)
+        run: cargo build --release
 
-      - name: Empacotar
-        shell: pwsh
-        run: ./scripts/package.ps1 -SkipBuild
+  v2:
+    name: Windows · UI v2 (Tauri 2 + React)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app/desktop-v2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Instalar Inno Setup
-        shell: pwsh
-        run: choco install innosetup -y --no-progress
+      - name: Toolchain Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Compilar instalador
-        shell: pwsh
-        run: |
-          $match = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
-          if (-not $match) { throw "Não foi possível ler a versão do Cargo.toml." }
-          $ver = $match.Matches[0].Groups[1].Value
-          $iscc = @(
-            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-            "C:\Program Files\Inno Setup 6\ISCC.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) { throw "ISCC.exe não encontrado." }
-          & $iscc "/DMyAppVersion=$ver" "installer\linkedin-auto-apply.iss"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Cache de compilação
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/desktop-v2/src-tauri -> target
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Instalar dependências
+        run: bun install
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Build do frontend
+        run: bun run build
+
+      - name: Build Tauri (NSIS)
+        run: bun run tauri build
 
       - name: Publicar artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: linkedin-auto-apply-windows-x64
+          name: linkedin-auto-apply-v2-windows-x64
           path: |
-            app/linkedin-auto-apply/dist/*.zip
-            app/linkedin-auto-apply/dist/LinkedInAutoApply-Setup-*.exe
+            app/desktop-v2/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error

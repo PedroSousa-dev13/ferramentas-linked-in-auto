@@ -1,0 +1,179 @@
+@import 'tailwindcss';
+
+/*
+  LinkedIn Auto Apply — design tokens (UI v2).
+
+  Fonte de verdade da estética: projeto de referência freebuff "Tasky"
+  (plano no cofre: [[Plano - UI v2 Tauri (freebuff)]]). Adaptações:
+  - hue primário "inbox" passa a azul LinkedIn #0A66C2 (marca);
+  - font-sans fica na stack de sistema (offline, feel nativo Windows);
+  - fundo fotográfico do Scenery: placeholder até escolher fotos CC0.
+  Estas notas estão duplicadas em src/styleguide/tokens.ts (rota /styleguide).
+*/
+@theme {
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', ui-sans-serif, system-ui, sans-serif;
+
+  --color-ink: #1c1d21;
+  --color-ink-2: #3b3d44;
+  /* muted passa WCAG AA (4.5:1) em branco e em fills hover/active. */
+  --color-muted: #61656e;
+  --color-faint: #b4b8c0;
+  --color-line: #e8e9ec;
+  --color-line-strong: #d9dbe0;
+  --color-hover: #f3f4f6;
+  --color-active: #eff0f3;
+  --color-paper: #ffffff;
+
+  /* Primário = azul LinkedIn (marca do produto). */
+  --color-inbox: #0a66c2;
+  --color-inbox-2: #0b7be0;
+  --color-today: #ff9500;
+  --color-today-2: #ffb340;
+  --color-upcoming: #b250e8;
+  --color-upcoming-2: #cf7cf7;
+  --color-starred: #ffc400;
+  --color-starred-2: #ffd84d;
+  --color-danger: #ef4444;
+  --color-success: #22b35e;
+  --color-teal: #0fa3a3;
+  --color-rose: #f0436e;
+  --color-green: #2fb455;
+  --color-slate: #64718a;
+
+  /* Versões text-safe (AA sobre branco) para labels e badges. */
+  --color-inbox-ink: #0a66c2;
+  --color-today-ink: #b45309;
+  --color-upcoming-ink: #8a3ab9;
+  --color-danger-ink: #c81e1e;
+  --color-success-ink: #15803d;
+
+  --radius-field: 12px;
+  --radius-item: 12px;
+  --radius-panel: 18px;
+
+  --shadow-row: 0 1px 2px rgb(16 24 40 / 0.06), 0 4px 14px -6px rgb(16 24 40 / 0.18);
+  --shadow-pop: 0 1px 2px rgb(16 24 40 / 0.06), 0 18px 48px -12px rgb(16 24 40 / 0.35);
+  --shadow-panel: 0 0 0 1px rgb(16 24 40 / 0.04), 0 30px 80px -20px rgb(16 24 40 / 0.45);
+
+  /* Tokens de motion — espelhados em src/lib/motion.ts. */
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out-sweep: cubic-bezier(0.65, 0, 0.35, 1);
+  --duration-fast: 150ms;
+  --duration-base: 220ms;
+  --duration-slow: 450ms;
+  --duration-scene: 900ms;
+
+  --animate-spin: spin 0.8s linear infinite;
+  --animate-float: float 6s ease-in-out infinite alternate;
+  --animate-drift: drift 60s ease-in-out infinite alternate;
+  --animate-shimmer: shimmer 7s ease-in-out infinite alternate;
+
+  @keyframes drift {
+    from { transform: translate3d(-2%, 0, 0); }
+    to { transform: translate3d(2%, 0, 0); }
+  }
+  @keyframes shimmer {
+    from { opacity: 0.35; transform: translateX(-6px); }
+    to { opacity: 0.75; transform: translateX(6px); }
+  }
+  @keyframes float {
+    from { transform: translateY(0); }
+    to { transform: translateY(-6px); }
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    color: var(--color-ink);
+    /* Placeholder do Scenery: fotografia CC0 a escolher (plano, ponto em aberto n.º 2). */
+    background: #9fb6c6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+  }
+  button {
+    cursor: pointer;
+  }
+  ::selection {
+    background: rgb(10 102 194 / 0.22);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-faint);
+  }
+}
+
+@utility frost {
+  background: rgb(255 255 255 / 0.74);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.45), 0 6px 24px -12px rgb(16 24 40 / 0.25);
+}
+
+@utility text-photo {
+  /* Texto branco legível sobre as partes claras da paisagem de fundo. */
+  color: #fff;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.28), 0 0 18px rgb(0 0 0 / 0.12);
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* "Concluído": traço que desenha a seguir a risco. */
+.check-path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset 260ms cubic-bezier(0.65, 0, 0.35, 1) 60ms;
+}
+[data-checked='true'] .check-path {
+  stroke-dashoffset: 0;
+}
+
+/* "Concluído": risco que varre da esquerda para a direita. */
+.strike {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 55%;
+  background-size: 0% 1.5px;
+  transition: background-size 320ms cubic-bezier(0.65, 0, 0.35, 1), color 200ms ease;
+}
+.strike[data-done='true'] {
+  background-size: 100% 1.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+}
+
+/* Só styleguide: mostrar estados de interação sem rato. */
+.sg-hover > * {
+  filter: brightness(0.94);
+}
+.sg-focus > * {
+  outline: 2px solid var(--color-inbox) !important;
+  outline-offset: 2px;
+}
+.sg-active > * {
+  transform: scale(0.97);
+}

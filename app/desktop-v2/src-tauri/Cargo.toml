@@ -1,0 +1,26 @@
+[package]
+name = "linkedin-auto-apply-v2"
+version = "0.2.0"
+description = "UI v2 (Tauri 2 + React) do LinkedIn Auto Apply"
+edition = "2021"
+
+[lib]
+name = "app_lib"
+path = "src/lib.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+webbrowser = "1"
+# Core da automação. `default-features = false` deixa o egui/eframe de fora:
+# a app antiga (egui) continua a compilar com as features por omissão.
+linkedin-auto-apply = { path = "../../linkedin-auto-apply", default-features = false }
+
+[profile.release]
+opt-level = 2

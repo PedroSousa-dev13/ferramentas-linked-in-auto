@@ -1,6 +1,10 @@
 # Roadmap — linkedin-auto-apply
 
 > Objetivo: tornar o app fiável para uso real em Easy Apply, com filtragem real por país/código postal, upload correto do CV e uma UI que permita configurar tudo sem editar JSON à mão.
+>
+> **Atualização 2026-12-17:** a interface egui foi removida; a UI passou a ser
+> Tauri 2 + React em `app/desktop-v2` (migração documentada no cofre Obsidian).
+> Este documento mantém os marcos históricos do núcleo.
 
 ## Estado atual (2026-11-30)
 
@@ -13,9 +17,7 @@ Marcos M0, M1, M2 e M3 implementados e validados localmente:
 | Listagem em conta real (2026-11-30) | 16 vagas lidas da UI nova do LinkedIn (`componentkey`) e registadas como `LISTED`, sem candidaturas |
 | Arranque do binário (debug e release) | Janela abre e mantém-se estável (sem `STATUS_ACCESS_VIOLATION`) |
 | Seletor de CV nativo | Abre e fecha sem crash (substituiu o `rfd`, que crashava em testes) |
-| `./scripts/package.ps1` | Gera `dist/linkedin-auto-apply-v0.1.0-windows-x64.zip` |
-| Ícone/metadata do executável | Embutidos via `build.rs` + `assets/icon.ico` (`ProductName`/versão verificados) |
-| CI Windows | `.github/workflows/ci.yml` **na raiz do repositório** (build, testes, release, pacote). Antes estava em subpasta da app e o GitHub não o descobria |
+| CI Windows | `.github/workflows/ci.yml` **na raiz do repositório** (testes do núcleo + build/instalador da UI v2) |
 | Release público | **Não existe** — sem tags e sem GitHub Releases; o zip é apenas artefacto de CI |
 
 **Pendente de validação humana:** dry-run completo numa conta real do LinkedIn
@@ -40,7 +42,7 @@ submissões reais.
 
 ## Visão do produto
 
-App desktop nativo (Rust + egui) que:
+App desktop (UI Tauri 2 + React em `app/desktop-v2` sobre este núcleo Rust) que:
 
 1. Pesquisa vagas Easy Apply no LinkedIn com filtros de país, localização/código postal e palavras-chave.
 2. Abre cada vaga e preenche o formulário com respostas guardadas.

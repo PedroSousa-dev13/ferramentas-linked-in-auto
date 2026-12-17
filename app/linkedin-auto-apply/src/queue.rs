@@ -1,17 +1,15 @@
 //! Modelo da fila operacional: itens, filtros, limite diário e pacing.
 //!
-//! Módulo puro (sem egui além das cores do tema) para poder ser testado sem
-//! abrir janela. Converte os registos do CSV (`LogRecord`) em itens de fila
-//! com estado semântico, e concentra as regras de filtro, contagem do limite
-//! diário e validação do pacing.
+//! Módulo puro (sem UI) para poder ser testado sem abrir janela. Converte os
+//! registos do CSV (`LogRecord`) em itens de fila com estado semântico, e
+//! concentra as regras de filtro, contagem do limite diário e validação do
+//! pacing.
 
 use crate::i18n::l;
 use crate::logging::LogRecord;
-use crate::theme::tokens as t;
-use eframe::egui::Color32;
 
 /// Estado semântico de um item da fila (mais curto que os estados do CSV).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum QueueStatus {
     /// `SENT` — candidatura realmente enviada.
     Sent,
@@ -50,22 +48,10 @@ impl QueueStatus {
             Self::Failed => l("Falhou", "Failed"),
         }
     }
-
-    /// Cor semântica do badge (o tema é mono, o acento é funcional).
-    pub fn color(self) -> Color32 {
-        match self {
-            Self::Sent => t::SUCCESS(),
-            Self::DryRun => t::PRIMARY_HOVER(),
-            Self::Listed => t::MUTED(),
-            Self::NeedsAnswers => t::WARNING(),
-            Self::Skipped => t::MUTED(),
-            Self::Failed => t::DANGER(),
-        }
-    }
 }
 
 /// Um item da fila: o registo do CSV mais o estado derivado.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct QueueItem {
     pub record: LogRecord,
     pub status: QueueStatus,
@@ -154,17 +140,6 @@ impl QueueFilter {
     }
 
     /// Cor do ponto indicador (cinzento em «Todas»).
-    pub fn color(self) -> Color32 {
-        match self {
-            Self::All => t::MUTED(),
-            Self::NeedsReview => t::WARNING(),
-            Self::Sent => t::SUCCESS(),
-            Self::Listed => t::MUTED(),
-            Self::Skipped => t::MUTED(),
-            Self::Failed => t::DANGER(),
-        }
-    }
-
     pub fn matches(self, status: QueueStatus) -> bool {
         match self {
             Self::All => true,
@@ -241,15 +216,9 @@ impl RateLimit {
         self.used >= self.limit
     }
 
-    /// Amarelo a partir de 80%, verde quando o teto foi atingido.
-    pub fn color(&self) -> Color32 {
-        if self.is_full() {
-            t::SUCCESS()
-        } else if self.fraction() >= 0.8 {
-            t::WARNING()
-        } else {
-            t::PRIMARY_HOVER()
-        }
+    /// Perto do teto (80%+)? Usado pela UI para avisar.
+    pub fn is_near_limit(&self) -> bool {
+        self.fraction() >= 0.8
     }
 
     pub fn label(&self) -> String {
@@ -404,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_reports_remaining_and_color() {
+    fn rate_limit_reports_remaining_and_fullness() {
         let limit = RateLimit::new(18, 25);
         assert_eq!(limit.remaining(), 7);
         assert!(!limit.is_full());

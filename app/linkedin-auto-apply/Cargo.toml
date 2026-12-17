@@ -1,8 +1,8 @@
 [package]
 name = "linkedin-auto-apply"
-version = "0.1.4"
+version = "0.2.0"
 edition = "2021"
-description = "Candidaturas automáticas (Easy Apply) no LinkedIn via CDP - desktop nativo"
+description = "Candidaturas automáticas (Easy Apply) no LinkedIn via CDP - núcleo de automação (UI em app/desktop-v2)"
 
 [dependencies]
 chromiumoxide = "0.7"
@@ -15,20 +15,15 @@ rand = "0.8"
 chrono = "0.4"
 csv = "1.3"
 base64 = "0.22"
-eframe = { version = "0.29", default-features = true }
-egui = "0.29"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
-    "Win32_System_Com",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
 ] }
-
-[build-dependencies]
-winresource = "0.1"
 
 [profile.release]
 opt-level = 2

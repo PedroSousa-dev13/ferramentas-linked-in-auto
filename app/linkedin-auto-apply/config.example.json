@@ -1,10 +1,10 @@
 {
   "launch_browser": true,
-  "use_browser_session": true,
   "cdp_port": 9222,
   "browser_path": "",
   "user_data_dir": "chrome-profile",
   "profile_directory": "Default",
+  "use_real_profile": true,
   "searches": [],
   "keywords": [
     "backend developer",
