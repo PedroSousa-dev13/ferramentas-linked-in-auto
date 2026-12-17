@@ -26,8 +26,8 @@ async fn main() -> anyhow::Result<()> {
     let printer = tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             match ev {
-                linkedin_auto_apply::ui::UiEvent::Log(t) => println!("LOG: {t}"),
-                linkedin_auto_apply::ui::UiEvent::Status(t) => println!("STATUS: {t}"),
+                linkedin_auto_apply::events::UiEvent::Log(t) => println!("LOG: {t}"),
+                linkedin_auto_apply::events::UiEvent::Status(t) => println!("STATUS: {t}"),
                 _ => {}
             }
         }

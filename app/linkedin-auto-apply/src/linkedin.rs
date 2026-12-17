@@ -5,7 +5,7 @@ use crate::logging::{LogEntry, Logger};
 use crate::pending::{PendingQuestion, PendingStore};
 use crate::profile::Profile;
 use crate::search::SearchSelection;
-use crate::ui::UiEvent;
+use crate::events::UiEvent;
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::collections::HashSet;

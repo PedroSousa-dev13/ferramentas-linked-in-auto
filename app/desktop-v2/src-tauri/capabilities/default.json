@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissões base da janela principal + diálogo de ficheiros (seletor de CV).",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

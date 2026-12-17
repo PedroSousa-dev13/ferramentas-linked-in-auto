@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>linkedin-auto-apply — mockup Início</title>
+<style>
+  :root{
+    --bg:#0B1220; --surface:#0F172A; --card:#111C2E; --card-2:#0E1829;
+    --border:#1E293B; --border-strong:#2A3850;
+    --text:#E2E8F0; --muted:#94A3B8; --faint:#64748B;
+    --primary:#0A66C2; --primary-hover:#0B7BE0; --on-primary:#FFFFFF;
+    --success:#22C55E; --warning:#F59E0B; --danger:#EF4444;
+    --radius:12px; --radius-sm:8px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg); color:var(--text);
+    font:14px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+    display:flex; min-height:100vh;
+  }
+  .icon{width:16px;height:16px;flex:0 0 16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+
+  /* ── Sidebar ─────────────────────────────── */
+  .sidebar{
+    width:220px;flex:0 0 220px;background:var(--surface);
+    border-right:1px solid var(--border);
+    display:flex;flex-direction:column;padding:16px 12px 14px;
+  }
+  .brand{display:flex;align-items:center;gap:10px;padding:4px 6px 14px}
+  .brand-mark{
+    width:30px;height:30px;border-radius:8px;background:var(--primary);
+    display:grid;place-items:center;color:var(--on-primary);
+    font-weight:700;font-size:14px;letter-spacing:-.5px;flex:0 0 30px;
+  }
+  .brand-name{font-size:13px;font-weight:600;line-height:1.2}
+  .brand-sub{font-size:11px;color:var(--faint);line-height:1.2}
+
+  .nav-group{margin-top:10px}
+  .nav-label{
+    font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;
+    color:var(--faint);padding:6px 8px 4px;font-weight:600;
+  }
+  .nav-item{
+    display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:var(--radius-sm);
+    color:var(--muted);text-decoration:none;font-size:13px;line-height:1.2;
+  }
+  .nav-item:hover{background:var(--card);color:var(--text)}
+  .nav-item.active{background:var(--primary);color:var(--on-primary);font-weight:600}
+  .nav-item .count{
+    margin-left:auto;font-size:11px;font-variant-numeric:tabular-nums;
+    color:var(--faint);background:var(--card);border:1px solid var(--border);
+    border-radius:999px;padding:0 7px;line-height:18px;
+  }
+  .nav-item.active .count{background:rgba(255,255,255,.16);border-color:transparent;color:var(--on-primary)}
+
+  .side-spacer{flex:1}
+  .pace-card{
+    background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
+    padding:12px;margin:0 2px 10px;
+  }
+  .pace-card h4{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--text)}
+  .pace-row{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);padding:2px 0}
+  .pace-row b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+  .mode-chip{
+    display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;
+    color:var(--success);border:1px solid var(--border);border-radius:999px;
+    padding:2px 8px;margin-bottom:8px;
+  }
+  .mode-chip i{width:6px;height:6px;border-radius:50%;background:currentColor}
+  .pace-link{display:inline-block;margin-top:8px;font-size:12px;color:var(--primary-hover);text-decoration:none}
+  .warn-note{font-size:10.5px;color:var(--faint);line-height:1.4;margin:0 4px 10px}
+  .side-btn{
+    display:flex;align-items:center;justify-content:center;gap:8px;
+    background:var(--card);border:1px solid var(--border);border-radius:var(--radius-sm);
+    color:var(--text);font-size:12.5px;padding:8px;width:100%;cursor:pointer;
+  }
+  .side-btn:hover{border-color:var(--border-strong)}
+
+  /* ── Main ────────────────────────────────── */
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .header{
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    padding:18px 24px 14px;border-bottom:1px solid var(--border);
+  }
+  .header h1{margin:0;font-size:20px;font-weight:600;letter-spacing:-.01em}
+  .header p{margin:2px 0 0;font-size:12.5px;color:var(--muted)}
+  .header-actions{display:flex;align-items:center;gap:8px}
+  .status-chip{
+    display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);
+    border:1px solid var(--border);border-radius:999px;padding:4px 10px;
+  }
+  .status-chip i{width:7px;height:7px;border-radius:50%;background:var(--faint)}
+  .btn{
+    display:inline-flex;align-items:center;gap:7px;border-radius:var(--radius-sm);
+    font-size:13px;font-weight:600;padding:8px 14px;cursor:pointer;border:1px solid transparent;
+    font-family:inherit;
+  }
+  .btn-primary{background:var(--primary);color:var(--on-primary)}
+  .btn-primary:hover{background:var(--primary-hover)}
+  .btn-ghost{background:transparent;color:var(--text);border-color:var(--border)}
+  .btn-ghost:hover{border-color:var(--border-strong)}
+  .btn-block{width:100%;justify-content:center}
+
+  .content{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;padding:20px 24px 28px;align-items:start}
+  .col{display:flex;flex-direction:column;gap:16px;min-width:0}
+
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:18px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+  .card-head h3{margin:0;font-size:14px;font-weight:600}
+  .card-head a{font-size:12.5px;color:var(--primary-hover);text-decoration:none}
+  .card-sub{font-size:12.5px;color:var(--muted);margin:0}
+
+  /* hero */
+  .hero{padding:20px 20px 16px}
+  .hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+  .hero-label{font-size:12.5px;color:var(--muted)}
+  .hero-num{font-size:34px;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin-top:4px;font-variant-numeric:tabular-nums}
+  .hero-num span{font-size:16px;color:var(--muted);font-weight:500}
+  .hero-note{font-size:12px;color:var(--faint);margin-top:4px}
+  .hero-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+  .stat{background:var(--card-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px}
+  .stat .k{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+  .stat .v{font-size:18px;font-weight:600;margin-top:2px;font-variant-numeric:tabular-nums}
+
+  /* next step */
+  .next{display:flex;align-items:center;justify-content:space-between;gap:16px}
+  .next h3{margin:0 0 4px;font-size:14px;font-weight:600}
+  .next p{margin:0;font-size:12.5px;color:var(--muted);max-width:52ch}
+  .next-actions{display:flex;gap:8px;flex:0 0 auto}
+
+  /* setup cards */
+  .setup-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .setup{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px;text-decoration:none;color:inherit;display:block}
+  .setup:hover{border-color:var(--border-strong)}
+  .setup-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+  .setup-ico{width:28px;height:28px;border-radius:8px;background:var(--card-2);border:1px solid var(--border);display:grid;place-items:center;color:var(--muted)}
+  .pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;border-radius:999px;padding:2px 8px;border:1px solid var(--border)}
+  .pill i{width:6px;height:6px;border-radius:50%;background:currentColor}
+  .pill.ok{color:var(--success)}
+  .pill.todo{color:var(--warning)}
+  .setup h4{margin:0;font-size:13px;font-weight:600}
+  .setup p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+
+  /* queue list */
+  .rows{display:flex;flex-direction:column}
+  .row{display:flex;align-items:center;gap:12px;padding:9px 2px;border-top:1px solid var(--border)}
+  .row:first-child{border-top:none}
+  .row-main{min-width:0;flex:1}
+  .row-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .badge{font-size:11px;font-weight:600;border-radius:999px;padding:2px 8px;border:1px solid var(--border);white-space:nowrap}
+  .badge.ok{color:var(--success)}
+  .badge.warn{color:var(--warning)}
+  .badge.dry{color:var(--primary-hover)}
+  .badge.mut{color:var(--muted)}
+  .row-time{font-size:11.5px;color:var(--faint);font-variant-numeric:tabular-nums;width:52px;text-align:right}
+
+  /* right column */
+  .mode-list{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
+  .mode-opt{display:flex;align-items:center;gap:10px;border:1px solid var(--border);border-radius:var(--radius-sm);padding:9px 10px;font-size:12.5px;color:var(--muted);cursor:pointer}
+  .mode-opt .radio{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--faint);flex:0 0 14px;display:grid;place-items:center}
+  .mode-opt.sel{color:var(--text);border-color:var(--primary);background:rgba(10,102,194,.10)}
+  .mode-opt.sel .radio{border-color:var(--primary-hover)}
+  .mode-opt.sel .radio::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--primary-hover)}
+  .mode-opt small{display:block;font-size:11px;color:var(--faint);margin-top:1px}
+  .alert-row{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:12.5px;color:var(--muted);border-top:1px solid var(--border)}
+  .alert-row:first-of-type{border-top:none}
+  .alert-row i{width:7px;height:7px;border-radius:50%;flex:0 0 7px}
+  .alert-row b{margin-left:auto;color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+  .alert-total{display:flex;justify-content:space-between;font-size:12px;color:var(--faint);padding:10px 0 12px;border-top:1px solid var(--border);margin-top:4px}
+  .bars{display:flex;align-items:flex-end;gap:8px;height:76px;padding-top:6px}
+  .bar-wrap{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
+  .bar{width:100%;max-width:22px;background:var(--primary);border-radius:3px 3px 0 0;opacity:.85}
+  .bar.dim{opacity:.28}
+  .bar-wrap span{font-size:10.5px;color:var(--faint)}
+  .bars-foot{display:flex;justify-content:space-between;font-size:11.5px;color:var(--faint);margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+  .bars-foot b{color:var(--text);font-weight:600}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  @media (max-width:980px){
+    .content{grid-template-columns:minmax(0,1fr)}
+    .hero-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .setup-grid{grid-template-columns:minmax(0,1fr)}
+  }
+</style>
+</head>
+<body>
+<h2 class="sr">Mockup do novo ecrã Início do linkedin-auto-apply, em tema escuro plano sem gradientes.</h2>
+
+<aside class="sidebar" aria-label="Navegação">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">in</div>
+    <div>
+      <div class="brand-name">LinkedIn Auto Apply</div>
+      <div class="brand-sub">v0.1.0 · desktop</div>
+    </div>
+  </div>
+
+  <nav>
+    <div class="nav-group">
+      <div class="nav-label">Operar</div>
+      <a class="nav-item active" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Início</a>
+      <a class="nav-item" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Fila<span class="count">12</span></a>
+      <a class="nav-item" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>Pendentes<span class="count">2</span></a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-label">Configurar</div>
+      <a class="nav-item" href="#"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>Dados</a>
+      <a class="nav-item" href="#"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>Pesquisas</a>
+      <a class="nav-item" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16v12H8l-4 3z"/></svg>Respostas</a>
+    </div>
+    <div class="nav-group">
+      <div class="nav-label">Acompanhar</div>
+      <a class="nav-item" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Estatísticas</a>
+      <a class="nav-item" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>Histórico</a>
+    </div>
+  </nav>
+
+  <div class="side-spacer"></div>
+
+  <div class="pace-card">
+    <h4>Ritmo e limites</h4>
+    <span class="mode-chip"><i></i>Dry run</span>
+    <div class="pace-row"><span>Hoje</span><b>3 / 10</b></div>
+    <div class="pace-row"><span>Intervalo</span><b>15 min</b></div>
+    <div class="pace-row"><span>Pausa entre ações</span><b>45–120 s</b></div>
+    <a class="pace-link" href="#">Editar…</a>
+  </div>
+  <p class="warn-note">Automação viola os Termos do LinkedIn. Mantém 10–20 candidaturas por dia.</p>
+  <button class="side-btn" type="button">
+    <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>
+    Idioma e país · PT / Portugal
+  </button>
+</aside>
+
+<main class="main">
+  <header class="header">
+    <div>
+      <h1>Início</h1>
+      <p>3 de 5 passos concluídos · falta responder às perguntas pendentes</p>
+    </div>
+    <div class="header-actions">
+      <span class="status-chip"><i></i>Em pausa</span>
+      <button class="btn btn-ghost" type="button">Validar</button>
+      <button class="btn btn-ghost" type="button">Guardar</button>
+      <button class="btn btn-primary" type="button">Iniciar automação</button>
+    </div>
+  </header>
+
+  <div class="content">
+    <div class="col">
+      <section class="card hero" aria-label="Resumo de hoje">
+        <div class="hero-top">
+          <div>
+            <div class="hero-label">Candidaturas hoje</div>
+            <div class="hero-num">3 <span>/ 10</span></div>
+            <div class="hero-note">Limite diário definido em 10 · próximo envio dentro de 9 min</div>
+          </div>
+          <span class="pill ok"><i></i>Dry run ativo</span>
+        </div>
+        <div class="hero-stats">
+          <div class="stat"><div class="k">Enviadas</div><div class="v">3</div></div>
+          <div class="stat"><div class="k">Dry run</div><div class="v">1</div></div>
+          <div class="stat"><div class="k">Puladas</div><div class="v">4</div></div>
+          <div class="stat"><div class="k">Pendentes</div><div class="v">2</div></div>
+        </div>
+      </section>
+
+      <section class="card next">
+        <div>
+          <h3>Falta 1 passo para arrancar</h3>
+          <p>2 perguntas ficaram sem resposta na última execução. Responde em Pendentes para a fila voltar a andar.</p>
+        </div>
+        <div class="next-actions">
+          <button class="btn btn-ghost" type="button">Validar</button>
+          <button class="btn btn-primary" type="button">Continuar →</button>
+        </div>
+      </section>
+
+      <section aria-label="Estado da configuração">
+        <div class="setup-grid">
+          <a class="setup" href="#">
+            <div class="setup-top">
+              <span class="setup-ico"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg></span>
+              <span class="pill ok"><i></i>Pronto</span>
+            </div>
+            <h4>Dados e CV</h4>
+            <p>Perfil completo · CV anexado</p>
+          </a>
+          <a class="setup" href="#">
+            <div class="setup-top">
+              <span class="setup-ico"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></span>
+              <span class="pill ok"><i></i>Pronto</span>
+            </div>
+            <h4>Pesquisas</h4>
+            <p>3 palavras-chave · Porto</p>
+          </a>
+          <a class="setup" href="#">
+            <div class="setup-top">
+              <span class="setup-ico"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16v12H8l-4 3z"/></svg></span>
+              <span class="pill todo"><i></i>Em falta</span>
+            </div>
+            <h4>Respostas</h4>
+            <p>Faltam 2 respostas guardadas</p>
+          </a>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Últimas vagas">
+        <div class="card-head">
+          <h3>Últimas vagas</h3>
+          <a href="#">Ver fila</a>
+        </div>
+        <div class="rows">
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">Rust Backend Engineer</div>
+              <div class="row-sub">Critical TechWorks · Porto, Portugal</div>
+            </div>
+            <span class="badge dry">Dry run</span>
+            <span class="row-time">2m 14s</span>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">Platform Engineer (Remote)</div>
+              <div class="row-sub">Weights &amp; Biases · Remoto</div>
+            </div>
+            <span class="badge ok">Enviada</span>
+            <span class="row-time">1m 48s</span>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">Senior Software Engineer, Payments</div>
+              <div class="row-sub">Feedzai · Lisboa, Portugal</div>
+            </div>
+            <span class="badge warn">Pendente</span>
+            <span class="row-time">0m 52s</span>
+          </div>
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">Full Stack Developer</div>
+              <div class="row-sub">Blip · Porto, Portugal</div>
+            </div>
+            <span class="badge mut">Já candidatada</span>
+            <span class="row-time">0m 03s</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card" aria-label="Sessão">
+        <div class="card-head"><h3>Sessão</h3></div>
+        <div class="mode-list">
+          <div class="mode-opt"><span class="radio"></span><div>Apenas listar<small>Não gasta limite diário</small></div></div>
+          <div class="mode-opt sel"><span class="radio"></span><div>Dry run<small>Preenche sem enviar</small></div></div>
+          <div class="mode-opt"><span class="radio"></span><div>Envio real<small>Validação + confirmação</small></div></div>
+        </div>
+        <button class="btn btn-primary btn-block" type="button">Iniciar automação</button>
+      </section>
+
+      <section class="card" aria-label="Pendentes">
+        <div class="card-head">
+          <h3>Pendentes</h3>
+          <a href="#">Rever</a>
+        </div>
+        <div class="alert-row"><i style="background:var(--warning)"></i>Sem resposta<b>2</b></div>
+        <div class="alert-row"><i style="background:var(--danger)"></i>Falharam<b>1</b></div>
+        <div class="alert-row"><i style="background:var(--muted)"></i>Sem Easy Apply<b>3</b></div>
+        <div class="alert-total"><span>Total na fila</span><span>12</span></div>
+        <button class="btn btn-ghost btn-block" type="button">Abrir pendentes</button>
+      </section>
+
+      <section class="card" aria-label="Atividade dos últimos 7 dias">
+        <div class="card-head">
+          <h3>Atividade · 7 dias</h3>
+          <a href="#">Estatísticas</a>
+        </div>
+        <div class="bars" role="img" aria-label="Gráfico de barras dos últimos 7 dias: 2, 4, 3, 6, 1, 5, 3 candidaturas">
+          <div class="bar-wrap"><div class="bar" style="height:33%"></div><span>9</span></div>
+          <div class="bar-wrap"><div class="bar" style="height:66%"></div><span>10</span></div>
+          <div class="bar-wrap"><div class="bar" style="height:50%"></div><span>11</span></div>
+          <div class="bar-wrap"><div class="bar" style="height:100%"></div><span>12</span></div>
+          <div class="bar-wrap"><div class="bar" style="height:16%"></div><span>13</span></div>
+          <div class="bar-wrap"><div class="bar" style="height:83%"></div><span>14</span></div>
+          <div class="bar-wrap"><div class="bar" style="height:50%"></div><span>15</span></div>
+        </div>
+        <div class="bars-foot"><span>Enviadas <b>24</b></span><span>Taxa de sucesso <b>38%</b></span></div>
+      </section>
+    </div>
+  </div>
+</main>
+</body>
+</html>
