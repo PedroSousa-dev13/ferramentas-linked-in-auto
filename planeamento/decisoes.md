@@ -99,7 +99,52 @@ real detetado).
 
 ### Fica para o dono decidir
 
-- Remoção definitiva do pasta `chrome-profile` antiga nos dados locais (não
-  tocado).
-- Aceitação do fluxo "browser tem de estar fechado antes de lançar" (o erro
-  já é claro e accionável; alternativa é `launch_browser=false`).
+- ~~Remoção definitiva da pasta `chrome-profile` antiga nos dados locais~~ —
+  **decidido 2026-12-18:** apagada pelo dono (310 MB em
+  `%LOCALAPPDATA%\LinkedInAutoApply\chrome-profile`). Nada a fazer no código.
+- ~~Aceitação do fluxo "browser tem de estar fechado antes de lançar"~~ —
+  **REJEITADO pelo dono (2026-12-18):** "não faz sentido ter que fechar o
+  browser para abrir um link". Ver re-trabalho abaixo.
+
+## D-01 (re-trabalho 2026-12-18) — Instância persistente + takeover com uma confirmação
+
+**Decisão do dono:** rejeitou o passo manual "fecha o browser antes de
+lançar". A app passou a tratar o browser como **instância persistente**:
+
+1. **Re-anexação:** se a app já abriu o browser (User Data real +
+   `--remote-debugging-port=0`) e ele continua vivo, as execuções seguintes
+   **re-anexam à mesma instância** (porta lida do `DevToolsActivePort` +
+   handshake CDP — `live_debug_instance`/`probe_cdp_port`). O utilizador
+   continua a navegar na mesma janela; a sessão vive no perfil real; links
+   abertos pelo utilizador abrem nessa instância. Sem qualquer passo manual.
+2. **Caso-limite (browser aberto pelo utilizador sem porta de debug):** o CDP
+   não consegue anexar a uma instância sem `--remote-debugging-port` — não
+   existe forma de ligar CDP a um browser já a correr sem essa flag. A app
+   deteta-o no preflight (`browser_state` → `TakeoverRequired`, via lockfile
+   do User Data) e mostra **uma única confirmação nativa** (PT/EN):
+   "O browser está aberto sem modo de automação. A app vai reiniciá-lo (as
+   tuas abas voltam) e continuar as candidaturas." Se aceite:
+   `take_over_browser` encontra o PID que detém o lockfile com o **Restart
+   Manager** do Windows (`RmGetList`), mata a árvore de processos
+   (`taskkill /T /F`), espera o perfil libertar (≤15 s) e o lançamento
+   seguinte reabre o browser com `--restore-last-session` — as abas do
+   utilizador voltam. Se recusado: o run pára com mensagem clara.
+
+**Porquê confirmação (e não kill automático ou espera):**
+- *Kill automático sem confirmar:* mata o browser no meio do que o utilizador
+  estiver a fazer (formulários, vídeo, downloads) sem aviso — surpreendente
+  e arriscado, mesmo com restore de abas.
+- *Espera/fila até o browser fechar:* é exatamente o passo manual "fecha o
+  browser" que o dono rejeitou.
+- *Uma confirmação explícita:* zero trabalho manual (a app faz tudo: reinicia,
+  repõe abas, continua), aviso uma vez só, e só no caso-limite raro em que o
+  utilizador abriu o browser ele próprio antes de correr a app. Depois da
+  primeira execução, a instância viva re-anexa sempre sem diálogos.
+
+**Implementação:** `browser::browser_state`/`take_over_browser`/`live_debug_instance`
+(no core); preflight + diálogo nativo em `commands/run.rs` (`run_start`);
+`--restore-last-session` no lançamento; features `windows` atualizadas
+(`Win32_System_RestartManager` em vez de `JobObjects`/`Threading`, já sem uso).
+Testes: parser do `DevToolsActivePort`, handshake CDP contra endpoint falso,
+`live_debug_instance` com porta morta, e o Restart Manager a devolver o PID
+real de quem detém o lockfile. 87 + 10 verdes.

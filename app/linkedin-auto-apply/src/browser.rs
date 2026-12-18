@@ -412,8 +412,139 @@ impl BrowserSession {
     }
 }
 
-/// Abre o navegador (modo launch) e espera o arquivo DevToolsActivePort surgir.
-/// Devolve a URL WebSocket de debug.
+/// Estado do browser para o modo launch, antes de correr a automação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserState {
+    /// Instância viva com porta de debug (aberta pela app antes): re-anexa.
+    Reusable,
+    /// Nada aberto: lança como sempre.
+    Free,
+    /// Browser aberto com o mesmo perfil mas SEM porta de debug: o CDP não
+    /// consegue anexar — é preciso reiniciá-lo pela app (takeover, com a
+    /// confirmação do utilizador na UI).
+    TakeoverRequired,
+}
+
+/// Estado do browser antes de um run (preflight da UI).
+pub fn browser_state(config: &Config) -> Result<BrowserState> {
+    let exe = detect_browser(&config.browser_path)?;
+    let udd = real_user_data_root(Path::new(&exe))
+        .with_context(|| format!("não sei onde está o perfil de {}", browser_name(&exe)))?;
+    if live_debug_instance(&udd).is_some() {
+        return Ok(BrowserState::Reusable);
+    }
+    if profile_in_use(&udd) {
+        return Ok(BrowserState::TakeoverRequired);
+    }
+    Ok(BrowserState::Free)
+}
+
+/// PID do processo que detém o lockfile do `udd` (Restart Manager do
+/// Windows — é a forma correta de saber quem tem um ficheiro em exclusivo).
+#[cfg(windows)]
+fn process_holding_profile(udd: &Path) -> Option<u32> {
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::System::RestartManager::{
+        RmEndSession, RmGetList, RmRegisterResources, RmStartSession, RM_PROCESS_INFO,
+    };
+
+    const ERROR_SUCCESS: u32 = 0;
+    const ERROR_MORE_DATA: u32 = 234;
+    let lockfile = udd.join("lockfile");
+    if !lockfile.is_file() {
+        return None;
+    }
+    // Chave de sessão obrigatória (null dá ERROR_BAD_ARGUMENTS nesta build).
+    let key: Vec<u16> = "laa-browser-takeover".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut session = 0u32;
+    let start =
+        unsafe { RmStartSession(&mut session, None, PWSTR::from_raw(key.as_ptr() as *mut u16)) };
+    if start.0 != ERROR_SUCCESS {
+        return None;
+    }
+
+    let found = (|| -> Option<u32> {
+        let path = HSTRING::from(lockfile.to_string_lossy().as_ref());
+        let paths = [PCWSTR(path.as_ptr())];
+        if unsafe { RmRegisterResources(session, Some(&paths), None, None) }.0 != ERROR_SUCCESS {
+            return None;
+        }
+
+        // 1.ª chamada sem buffer: devolve o nº de processos (ERROR_MORE_DATA).
+        let mut needed = 0u32;
+        let mut size = 0u32;
+        let mut reasons = 0u32;
+        let first = unsafe { RmGetList(session, &mut needed, &mut size, None, &mut reasons) };
+        if first.0 != ERROR_SUCCESS && first.0 != ERROR_MORE_DATA {
+            return None;
+        }
+        if needed == 0 {
+            return None;
+        }
+        let mut infos = vec![RM_PROCESS_INFO::default(); needed as usize];
+        let mut size = needed;
+        let second = unsafe {
+            RmGetList(session, &mut needed, &mut size, Some(infos.as_mut_ptr()), &mut reasons)
+        };
+        if second.0 != ERROR_SUCCESS {
+            return None;
+        }
+        infos.first().map(|info| info.Process.dwProcessId)
+    })();
+
+    unsafe {
+        let _ = RmEndSession(session);
+    }
+    found
+}
+
+/// Reinicia o browser para a app poder assumir a sessão (takeover): mata a
+/// instância sem porta de debug — a UI só chega aqui após UMA confirmação
+/// explícita do utilizador (o dono rejeitou o passo manual "fecha o browser",
+/// D-01) — e espera o perfil libertar. O lançamento seguinte reabre o browser
+/// com `--restore-last-session`, trazendo as abas do utilizador de volta.
+pub fn take_over_browser(config: &Config) -> Result<()> {
+    let exe = detect_browser(&config.browser_path)?;
+    let udd = real_user_data_root(Path::new(&exe))
+        .with_context(|| format!("não sei onde está o perfil de {}", browser_name(&exe)))?;
+    if !profile_in_use(&udd) {
+        return Ok(()); // nada para assumir
+    }
+
+    #[cfg(windows)]
+    {
+        let pid = process_holding_profile(&udd).context(
+            "não encontrei o processo do browser a usar o perfil (Restart Manager)",
+        )?;
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status()
+            .context("falha ao executar taskkill")?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && profile_in_use(&udd) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if profile_in_use(&udd) {
+            bail!(
+                "o perfil {} continua preso 15s depois de encerrar o browser (PID {pid}).",
+                udd.display()
+            );
+        }
+        let _ = crate::paths::write_debug_log(
+            "browser-takeover.txt",
+            &format!("browser reiniciado para modo de automação (PID {pid})"),
+        );
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = udd;
+        bail!("o reinício automático do browser só está disponível no Windows")
+    }
+}
+
+/// Abre (ou re-anexa) o navegador no modo launch e devolve a URL WebSocket
+/// de debug.
 fn launch_and_discover(config: &Config, locale: &str) -> Result<String> {
     let exe = detect_browser(&config.browser_path)?;
     // Perfil REAL do browser escolhido: o próprio User Data onde vivem as
@@ -426,13 +557,19 @@ fn launch_and_discover(config: &Config, locale: &str) -> Result<String> {
             browser_name(&exe)
         )
     })?;
-    // Um `user-data-dir` só suporta uma instância: se outra janela já o detém,
-    // lançar outra não abriria nada (a linha de comandos iria para essa
-    // janela).
+    // Instância persistente: se a app já abriu o browser e ele continua vivo
+    // com porta de debug, re-anexa em vez de lançar outra. O utilizador pode
+    // ter-nos aberto links à vontade — a sessão vive no perfil real.
+    if let Some(ws) = live_debug_instance(&udd) {
+        return Ok(ws);
+    }
+    // Um `user-data-dir` só suporta uma instância: se outra janela já o detém
+    // sem porta de debug, o CDP não consegue anexar — a UI trata isto com
+    // `browser_state`/`take_over_browser` antes de chegar aqui.
     if profile_in_use(&udd) {
         bail!(
-            "o perfil {} já está a ser usado por outra janela do navegador. \
-             Feche TODAS as janelas e tente novamente.",
+            "o browser está aberto com o perfil {} mas sem porta de automação. \
+             Reinicia-o a partir da app (confirma o diálogo) — as abas voltam.",
             udd.display()
         );
     }
@@ -465,6 +602,9 @@ fn launch_and_discover(config: &Config, locale: &str) -> Result<String> {
         .arg("--window-size=1440,950")
         .arg(format!("--lang={locale}"))
         .arg(format!("--accept-lang={locale}"))
+        // Após um takeover (browser morto à força), o Chromium reabre as
+        // abas anteriores em vez de as perder.
+        .arg("--restore-last-session")
         .arg("about:blank")
         .spawn()
         .context("falha ao iniciar o navegador")?;
@@ -472,10 +612,10 @@ fn launch_and_discover(config: &Config, locale: &str) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         if let Ok(content) = std::fs::read_to_string(&port_file) {
-            let mut lines = content.lines();
-            if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
-                if let Ok(p) = port.trim().parse::<u16>() {
-                    return Ok(format!("ws://127.0.0.1:{}{}", p, path.trim()));
+            if let Some((port, _)) = parse_devtools_port_file(&content) {
+                // Só conta quando o endpoint CDP responde de facto.
+                if let Some(ws) = probe_cdp_port(port) {
+                    return Ok(ws);
                 }
             }
         }
@@ -485,45 +625,67 @@ fn launch_and_discover(config: &Config, locale: &str) -> Result<String> {
         std::thread::sleep(Duration::from_millis(300));
     }
 
-    // Sem porta de debug: ou o perfil ficou nas mãos de outra instância (que
-    // recebeu a linha de comandos), ou o browser simplesmente não arrancou.
+    // Sem porta de debug: alguém took o perfil entretanto, ou o browser não
+    // arrancou.
     if profile_in_use(&udd) {
         bail!(
-            "o perfil {} continua em uso por outra janela do navegador e não aceitou o \
-             lançamento. Feche TODAS as janelas desse navegador e tente novamente.",
+            "o perfil {} ficou nas mãos de outra instância durante o lançamento. \
+             Confirma o reinício do browser na app e tenta de novo.",
             udd.display()
         );
     }
     bail!(
         "o navegador não abriu a porta de debug em 30s. \
-         Feche TODAS as janelas do navegador e tente de novo (o perfil pode estar em uso), \
-         ou use launch_browser=false com o navegador já aberto em modo debug."
+         Tenta de novo, ou use launch_browser=false com o navegador já aberto em modo debug."
     )
+}
+
+/// Conteúdo do `DevToolsActivePort` → (porta, caminho do browser).
+fn parse_devtools_port_file(content: &str) -> Option<(u16, String)> {
+    let mut lines = content.lines();
+    let port = lines.next()?.trim().parse().ok()?;
+    let path = lines.next()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    Some((port, path.to_string()))
+}
+
+/// Handshake CDP numa porta local: devolve a `webSocketDebuggerUrl` se houver
+/// um browser vivo a escutar (instância persistente re-anexável).
+fn probe_cdp_port(port: u16) -> Option<String> {
+    use std::io::{Read, Write};
+    let addr = format!("127.0.0.1:{port}");
+    let mut stream = std::net::TcpStream::connect(&addr).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    stream
+        .write_all(
+            format!("GET /json/version HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .ok()?;
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf).ok()?;
+    let body = buf.split("\r\n\r\n").nth(1)?;
+    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    v["webSocketDebuggerUrl"].as_str().map(str::to_string)
+}
+
+/// Instância viva com porta de debug neste `udd` (a app abriu o browser antes
+/// e ele continua aberto): porta do `DevToolsActivePort` + handshake CDP.
+fn live_debug_instance(udd: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(udd.join("DevToolsActivePort")).ok()?;
+    let (port, _) = parse_devtools_port_file(&content)?;
+    probe_cdp_port(port)
 }
 
 /// Descobre a URL WebSocket de um navegador já aberto com --remote-debugging-port.
 fn discover_existing(port: u16) -> Result<String> {
-    use std::io::{Read, Write};
-    let addr = format!("127.0.0.1:{port}");
-    let mut stream = std::net::TcpStream::connect(&addr).with_context(|| {
-        format!("nada escutando em {addr}. Abra o navegador com --remote-debugging-port={port}")
-    })?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.write_all(
-        format!("GET /json/version HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
-            .as_bytes(),
-    )?;
-    let mut buf = String::new();
-    stream.read_to_string(&mut buf)?;
-    let body = buf
-        .split("\r\n\r\n")
-        .nth(1)
-        .context("resposta HTTP inválida")?;
-    let v: serde_json::Value = serde_json::from_str(body.trim()).context("JSON inválido do CDP")?;
-    v["webSocketDebuggerUrl"]
-        .as_str()
-        .map(str::to_string)
-        .context("webSocketDebuggerUrl não encontrado")
+    probe_cdp_port(port).with_context(|| {
+        format!(
+            "nada escutando em 127.0.0.1:{port}. Abra o navegador com --remote-debugging-port={port}"
+        )
+    })
 }
 
 /// Arranca/conecta ao navegador e devolve a sessão completa.
@@ -774,6 +936,89 @@ mod tests {
             let _ = CloseHandle(handle);
         }
         assert!(!profile_in_use(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_devtools_port_file() {
+        assert_eq!(
+            parse_devtools_port_file("12345\n/dev/browser/AAAABBBB\n"),
+            Some((12345, "/dev/browser/AAAABBBB".to_string()))
+        );
+        assert_eq!(parse_devtools_port_file("notaport\n/x\n"), None);
+        assert_eq!(parse_devtools_port_file("12345\n"), None);
+        assert_eq!(parse_devtools_port_file(""), None);
+    }
+
+    /// Instância viva só conta com endpoint CDP de facto: sem ficheiro ou com
+    /// porta morta, `None` (o launch segue o caminho normal).
+    #[test]
+    fn live_debug_instance_needs_live_port() {
+        let dir = temp_dir("live-debug");
+        assert!(live_debug_instance(&dir).is_none());
+        std::fs::write(dir.join("DevToolsActivePort"), "1\n/x\n").unwrap();
+        assert!(live_debug_instance(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Handshake CDP contra um servidor falso: devolve a webSocketDebuggerUrl.
+    #[test]
+    fn probe_cdp_port_reads_fake_endpoint() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body =
+                    r#"{"Browser":"Brave/136","webSocketDebuggerUrl":"ws://127.0.0.1:9/dev/browser/xyz"}"#;
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}")
+                        .as_bytes(),
+                );
+            }
+        });
+        assert_eq!(
+            probe_cdp_port(port).as_deref(),
+            Some("ws://127.0.0.1:9/dev/browser/xyz")
+        );
+    }
+
+    /// O Restart Manager devolve o PID de quem detém o lockfile em exclusivo
+    /// (aqui, o próprio processo de teste — determinístico).
+    #[test]
+    #[cfg(windows)]
+    fn restart_manager_finds_profile_holder() {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE};
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_ALWAYS,
+        };
+
+        let dir = temp_dir("rm-holder");
+        let lockfile = dir.join("lockfile");
+        std::fs::write(&lockfile, b"").unwrap();
+
+        let file = HSTRING::from(lockfile.to_string_lossy().as_ref());
+        let handle = unsafe {
+            CreateFileW(
+                &file,
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .expect("abrindo lockfile em exclusivo");
+
+        let pid = process_holding_profile(&dir);
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        assert_eq!(pid, Some(std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
