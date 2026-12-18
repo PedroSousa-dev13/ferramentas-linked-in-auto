@@ -53,7 +53,6 @@ export type Config = Record<string, unknown> & {
   launch_browser?: boolean
   cdp_port?: number
   browser_path?: string
-  user_data_dir?: string
   profile_directory?: string
   searches?: string[]
   keywords?: string[]
@@ -126,6 +125,8 @@ export type AppState = {
   personal: PersonalFields
   /** Browsers instalados, por ordem de preferência (para escolher). */
   browsers: BrowserInfo[]
+  /** Nome do browser predefinido do utilizador (associação URL do Windows), se detetado. */
+  defaultBrowser: string | null
   /** Perfil real do browser escolhido (onde vivem as sessões), se existir. */
   realProfile: string | null
 }

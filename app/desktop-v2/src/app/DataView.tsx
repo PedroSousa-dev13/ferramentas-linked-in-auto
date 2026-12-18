@@ -77,7 +77,6 @@ export function DataView() {
   }
 
   const currentExe = String(browserDraft.browser_path ?? '')
-  const useReal = Boolean(browserDraft.use_real_profile)
 
   return (
     <div className="flex max-w-[880px] flex-col gap-4">
@@ -161,9 +160,11 @@ export function DataView() {
             />
             <span className="text-[13px] text-ink">{t('browser.auto')}</span>
             <span className="ml-auto text-[11.5px] text-muted">
-              {(app.browsers ?? [])[0]
-                ? t('browser.detected', { name: (app.browsers ?? [])[0].name })
-                : t('browser.none')}
+              {app.defaultBrowser
+                ? t('browser.default', { name: app.defaultBrowser })
+                : (app.browsers ?? [])[0]
+                  ? t('browser.detected', { name: (app.browsers ?? [])[0].name })
+                  : t('browser.none')}
             </span>
           </label>
 
@@ -189,39 +190,17 @@ export function DataView() {
         </div>
 
         <div className="mt-4 border-t border-line pt-3">
-          <label className="flex cursor-pointer items-start gap-2.5">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={useReal}
-              onClick={() => setBrowser({ use_real_profile: !useReal })}
-              className={`mt-0.5 h-[22px] w-[38px] shrink-0 rounded-full border transition-colors duration-150 ${
-                useReal ? 'border-inbox bg-inbox' : 'border-line-strong bg-hover'
-              }`}
-            >
-              <span
-                className={`block size-[16px] rounded-full bg-white shadow transition-transform duration-150 ${
-                  useReal ? 'translate-x-[19px]' : 'translate-x-[2px]'
-                }`}
-              />
-            </button>
-            <span>
-              <span className="block text-[13px] font-medium text-ink">{t('browser.use_real')}</span>
-              <span className="mt-0.5 block text-[11.5px] leading-snug text-muted">{t('browser.use_real_hint')}</span>
-            </span>
-          </label>
-          {useReal && (
-            <p className="mt-2 text-[11.5px] text-faint">
-              {app.realProfile ? (
-                <>
-                  {t('browser.real_path')}:{' '}
-                  <code className="font-mono" title={app.realProfile}>{app.realProfile}</code>
-                </>
-              ) : (
-                t('browser.real_missing')
-              )}
-            </p>
-          )}
+          {/* Perfil real sempre: sessões do browser do utilizador, sem cópia. */}
+          <p className="text-[11.5px] text-faint">
+            {app.realProfile ? (
+              <>
+                {t('browser.real_path')}:{' '}
+                <code className="font-mono" title={app.realProfile}>{app.realProfile}</code>
+              </>
+            ) : (
+              t('browser.real_missing')
+            )}
+          </p>
         </div>
 
         <div className="mt-4 flex items-center gap-2">

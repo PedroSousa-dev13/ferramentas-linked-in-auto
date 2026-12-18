@@ -68,7 +68,7 @@ pub fn debug_dir() -> PathBuf {
     data_dir().join("debug")
 }
 
-/// Caminho configurado (ex.: `log_file`, `user_data_dir`) → caminho efetivo.
+/// Caminho configurado (ex.: `log_file`) → caminho efetivo.
 ///
 /// Absoluto fica igual; relativo resolve contra [`data_dir`].
 pub fn resolve(configured: &str) -> PathBuf {

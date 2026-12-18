@@ -8,9 +8,6 @@ use std::time::Duration;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut cfg = Config::load("config.json")?;
-    if let Ok(udd) = std::env::var("PROBE_UDD") {
-        cfg.user_data_dir = udd;
-    }
     let profile = linkedin_auto_apply::profile::Profile::load("profile.json").unwrap_or_default();
     let searches = search::plan(&cfg).map_err(|e| anyhow::anyhow!(e))?;
 

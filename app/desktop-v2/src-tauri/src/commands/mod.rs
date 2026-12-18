@@ -94,6 +94,7 @@ pub async fn get_state(state: State<'_, Mutex<AppState>>) -> Result<Value, Strin
         "readiness": readiness,
         "personal": personal,
         "browsers": browser::detect_browsers(),
+        "defaultBrowser": browser::default_browser_name(),
         "realProfile": real_profile,
     }))
 }
