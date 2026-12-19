@@ -130,6 +130,7 @@ async fn check_login(
                 .new_page(feed)
                 .await
                 .map_err(|e| anyhow::anyhow!("reabrindo aba: {e}"))?;
+            let _ = page.bring_to_front().await;
             tokio::time::sleep(Duration::from_secs(2)).await;
             crate::linkedin::logged_out(page).await
         }
@@ -157,6 +158,10 @@ async fn execute_run(
             "navegação inicial interrompida ({error}); a verificar sessão…"
         )));
     }
+    // O browser abre num separador em branco à propósito; a navegação da app
+    // nasce em segundo plano e o utilizador ficava a ver o `about:blank`
+    // (sintoma reportado pelo dono). A aba da app passa para a frente.
+    let _ = page.bring_to_front().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     match check_login(browser, &mut page, FEED_URL, tx).await {

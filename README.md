@@ -61,6 +61,6 @@ no LinkedIn na janela do browser que abre. Manter `dry_run = true`.
 ## Ficheiros locais
 
 `config.json`, `profile.json`, `pending_questions.json`, `applied.csv`,
-`chrome-profile/`, `debug/` e `target/` são gerados em tempo de execução/build
+`debug/` e `target/` são gerados em tempo de execução/build
 e estão no `.gitignore`. Os exemplos seguros são `config.example.json` e
 `profile.example.json`.

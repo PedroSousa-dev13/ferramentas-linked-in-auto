@@ -684,7 +684,10 @@ pub async fn run_with(
             .await?;
             emit_event(&tx, UiEvent::SentCount(state.sent_today));
 
-            if !cfg.list_only && state.sent_today >= cfg.max_applications_per_day {
+            if !cfg.list_only
+                && (state.sent_today >= cfg.max_applications_per_day
+                    || (cfg.dry_run && state.processed_cards >= cfg.max_applications_per_day))
+            {
                 emit_log(
                     &tx,
                     format!(
@@ -762,7 +765,10 @@ async fn process_list_page(
         if wait_while_paused(pause, stop, tx).await {
             return Ok(());
         }
-        if !cfg.list_only && state.sent_today >= cfg.max_applications_per_day {
+        if !cfg.list_only
+            && (state.sent_today >= cfg.max_applications_per_day
+                || (cfg.dry_run && state.processed_cards >= cfg.max_applications_per_day))
+        {
             return Ok(());
         }
 

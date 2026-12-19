@@ -12,7 +12,7 @@ com frontend React 19 + Vite + Tailwind 4. Substitui a UI egui
 - **P0 concluída** — scaffold, tokens do design system, rota `/styleguide`, shell mínimo.
 - **P1 (próxima)** — comandos Tauri (`invoke`/`emit`) + `runner.rs` extraído do core.
 - Plano completo e checklist: nota *Plano - UI v2 Tauri (freebuff)* no cofre Obsidian
-  (`C:\Users\pedri\Desktop\Cofres\LinkedIn_Auto_Apply`).
+  do projeto (pasta `LinkedIn_Auto_Apply` do cofre do utilizador).
 
 A app egui antiga continua a funcionar e fica congelada até haver paridade.
 
@@ -36,7 +36,8 @@ bun run tauri build    # bundle do instalador (NSIS) + .exe
 
 Para QA visual rápido no browser (sem compilar o shell), o frontend tem um
 estado de exemplo em `src/lib/mock.ts` que só entra em dev e sem a ponte
-Tauri — `bun run dev -- --port 5180` se a 5173 estiver ocupada.
+Tauri. O dev corre na porta 5299 (`vite.config.ts`); `bun run dev -- --port
+<outra>` se mudares de porta.
 
 ## Estrutura
 
