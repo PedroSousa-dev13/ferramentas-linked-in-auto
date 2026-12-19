@@ -26,3 +26,7 @@ profile.json.invalid-*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Workspace de agente (estado local, não rastreado)
+.agent/PLAN.md
+.agent/STATE.md
