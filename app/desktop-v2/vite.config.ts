@@ -7,7 +7,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
   server: {
-    port: 5173,
+    // 5173 está ocupada por outros projectos (dashboard_logistica); a v2 usa
+    // uma porta exclusiva para o modo dev não carregar o frontend errado.
+    port: 5299,
     strictPort: true,
   },
   envPrefix: ['VITE_', 'TAURI_'],

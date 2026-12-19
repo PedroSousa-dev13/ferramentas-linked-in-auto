@@ -29,7 +29,7 @@ bun run tauri dev      # abre a app com HMR
 
 | Módulo | Papel |
 |---|---|
-| `browser` | deteção/lançamento de browser (Brave/Chrome/Edge/Chromium), cópia do perfil real para sessões (`use_real_profile`), lockfile; job object (sem órfãos) |
+| `browser` | predefinido do Windows (exe real pelo registry) + perfil real do browser (sessões preservadas); instância persistente com re-anexação e takeover com confirmação (D-01); a app nunca fecha o browser |
 | `linkedin` | fluxo do LinkedIn: listar vagas, formulários, respostas, pacing |
 | `search` | construção de URLs de pesquisa a partir de keywords + localização |
 | `queue` | modelo da fila: itens, filtros, limite diário, validação do pacing |
@@ -43,9 +43,8 @@ bun run tauri dev      # abre a app com HMR
 ## Dados do utilizador
 
 Em `%LOCALAPPDATA%\LinkedInAutoApply` (override: `LAA_DATA_DIR`):
-`config.json`, `profile.json`, `pending_questions.json`, `applied.csv`,
-`browser-profile/` e `debug/`. Exemplos seguros: `config.example.json` e
-`profile.example.json`.
+`config.json`, `profile.json`, `pending_questions.json`, `applied.csv` e
+`debug/`. Exemplos seguros: `config.example.json` e `profile.example.json`.
 
 ## Comandos
 

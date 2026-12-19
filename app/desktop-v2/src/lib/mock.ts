@@ -101,6 +101,7 @@ export function mockState(): AppState {
       { name: 'Brave', path: 'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe' },
       { name: 'Chrome', path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
     ],
+    defaultBrowser: 'Brave',
     realProfile: 'C:\\Users\\exemplo\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default',
     readiness: {
       steps: [

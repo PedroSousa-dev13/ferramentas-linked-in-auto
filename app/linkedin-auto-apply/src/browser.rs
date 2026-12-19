@@ -7,7 +7,6 @@ use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
 use rand::Rng;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
@@ -19,6 +18,8 @@ const BROWSER_CANDIDATES: &[&str] = &[
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Opera\Opera GX\launcher.exe",
+    r"C:\Program Files (x86)\Opera\Opera GX\launcher.exe",
     r"C:\Program Files\Chromium\Application\chrome.exe",
     "/usr/bin/google-chrome",
     "/usr/bin/chromium",
@@ -28,7 +29,9 @@ const BROWSER_CANDIDATES: &[&str] = &[
 /// Nome legível de cada browser conhecido (para a UI listar escolhas).
 pub fn browser_name(exe: &str) -> &'static str {
     let lower = exe.to_lowercase();
-    if lower.contains("brave") {
+    if lower.contains("operagx") || lower.contains("opera") {
+        "Opera"
+    } else if lower.contains("brave") {
         "Brave"
     } else if lower.contains("msedge") || lower.contains("edge") {
         "Edge"
@@ -46,45 +49,229 @@ pub struct BrowserInfo {
     pub path: String,
 }
 
+/// Acrescenta o executável à lista se ainda não estiver lá.
+fn push_unique(out: &mut Vec<BrowserInfo>, exe: String) {
+    if !out.iter().any(|b| b.path.eq_ignore_ascii_case(&exe)) {
+        let name = browser_name(&exe);
+        out.push(BrowserInfo { name, path: exe });
+    }
+}
+
 pub fn detect_browsers() -> Vec<BrowserInfo> {
     let mut out: Vec<BrowserInfo> = Vec::new();
+    // Browser predefinido do Windows primeiro (exe real, qualquer caminho).
+    if let Some(progid) = windows_url_progid() {
+        if let Some(exe) = exe_from_progid_command(&progid) {
+            push_unique(&mut out, exe);
+        }
+    }
+    // Opera GX em localização dinâmica (fora dos caminhos padrão).
+    if let Some(exe) = find_opera_gx() {
+        push_unique(&mut out, exe);
+    }
     for candidate in BROWSER_CANDIDATES {
         if Path::new(candidate).exists() {
-            let name = browser_name(candidate);
-            if !out.iter().any(|b| b.path.eq_ignore_ascii_case(candidate)) {
-                out.push(BrowserInfo {
-                    name,
-                    path: (*candidate).to_string(),
-                });
-            }
+            push_unique(&mut out, (*candidate).to_string());
         }
     }
     out
 }
 
-/// Pasta `User Data` real de um browser a partir do executável
+/// Nome amigável do browser predefinido do utilizador (Windows), ou `None`.
+pub fn default_browser_name() -> Option<String> {
+    let progid = windows_url_progid()?;
+    exe_from_progid_command(&progid)
+        .or_else(find_opera_gx)
+        .map(|exe| browser_name(&exe).to_string())
+}
+
+/// Extrai o caminho do executável do comando de abertura do registry: aceita
+/// a linha crua do `reg query ... /ve`
+/// (`(Default)    REG_SZ    "C:\...\brave.exe" -- "%1"`) ou só o valor.
+fn parse_open_command_value(value: &str) -> Option<String> {
+    let command = value.splitn(2, "REG_SZ").nth(1).unwrap_or(value);
+    let command = command.trim();
+    // Caminho entre aspas: reservado até à aspa de fecho — espaços dentro das
+    // quotes são do caminho (ex.: "C:\Program Files\...").
+    let exe = if let Some(rest) = command.strip_prefix('"') {
+        rest.split('"').next()?
+    } else {
+        command.split_whitespace().next()?
+    };
+    if exe.is_empty() || !exe.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    Some(exe.to_string())
+}
+
+/// Caminho real do executável do browser predefinido: ProgId do Windows →
+/// comando de abertura no registry. Cobre instalações fora dos caminhos
+/// padrão (ex.: Opera GX em %LOCALAPPDATA%\Programs).
+#[cfg(windows)]
+fn exe_from_progid_command(progid: &str) -> Option<String> {
+    let key = format!(r"HKCR\{progid}\shell\open\command");
+    let output = std::process::Command::new("reg")
+        .args(["query", &key, "/ve"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout
+        .lines()
+        .find(|l| l.contains("REG_SZ"))
+        .or_else(|| stdout.lines().find(|l| l.contains("(Default)")))?;
+    let exe = parse_open_command_value(line)?;
+    Path::new(&exe).exists().then_some(exe)
+}
+
+#[cfg(not(windows))]
+fn exe_from_progid_command(_progid: &str) -> Option<String> {
+    None
+}
+
+/// A automação corre sobre CDP (chromiumoxide): só browsers baseados em
+/// Chromium podem ser controlados. Firefox e outros são recusados com
+/// mensagem clara em vez de substituídos em silêncio.
+fn is_chromium_family(exe: &Path) -> bool {
+    match exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .as_deref()
+    {
+        Some("brave.exe" | "chrome.exe" | "msedge.exe" | "opera.exe" | "launcher.exe") => true,
+        Some(name) if name.contains("chromium") => true,
+        _ => false,
+    }
+}
+
+/// Extrai o ProgId da saída de `reg query ... /v ProgId`.
+fn parse_progid_from_reg_output(output: &str) -> Option<String> {
+    output
+        .lines()
+        .find(|line| line.trim_start().starts_with("ProgId"))
+        .and_then(|line| line.split_whitespace().last())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// ProgId de associação URL do Windows (`http\UserChoice`), ou `None`.
+#[cfg(windows)]
+fn windows_url_progid() -> Option<String> {
+    let output = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
+            "/v",
+            "ProgId",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_progid_from_reg_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(not(windows))]
+fn windows_url_progid() -> Option<String> {
+    None
+}
+
+/// Procura o executável do Opera GX numa instalação válida.
+/// O Opera GX pode estar em vários caminhos dependendo do modo de instalação.
+#[cfg(windows)]
+fn find_opera_gx() -> Option<String> {
+    use std::env;
+
+    // Procura na pasta LOCALAPPDATA\\Programs\\Opera GX\\\
+    let local_app_data = env::var_os("LOCALAPPDATA")?;
+    let opera_gx_dir = PathBuf::from(&local_app_data).join("Programs").join("Opera GX");
+
+    // Primeiro verifica se opera.exe está na raiz da pasta Opera GX
+    // (instalação mais nova que coloca o executável na raiz)
+    if opera_gx_dir.join("opera.exe").exists() {
+        return Some(opera_gx_dir.join("opera.exe").to_string_lossy().to_string());
+    }
+
+    // Procura por diretórios de versão dentro de Opera GX
+    if let Ok(entries) = std::fs::read_dir(&opera_gx_dir) {
+        for entry in entries.flatten() {
+            let version_path = entry.path();
+            // Opera GX tem opera.exe diretamente na pasta de versão
+            if let Some(exe) = find_opera_exe_in_path(&version_path) {
+                return Some(exe);
+            }
+        }
+    }
+
+    None
+}
+
+/// Helper que procura opera.exe num caminho (versão ou subdirectório).
+#[cfg(windows)]
+fn find_opera_exe_in_path(path: &Path) -> Option<String> {
+    // Primeiro verifica se opera.exe está na raiz do caminho
+    if path.join("opera.exe").exists() {
+        return Some(path.join("opera.exe").to_string_lossy().to_string());
+    }
+
+    // Depois verifica subpastas (padrão Chromium com pasta "Application")
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let sub_path = entry.path();
+            if sub_path.join("opera.exe").exists() {
+                return Some(sub_path.join("opera.exe").to_string_lossy().to_string());
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(not(windows))]
+fn find_opera_gx() -> Option<String> {
+    None
+}
+
+/// Pasta `User Data` raiz de um browser a partir do executável
 /// (ex.: `...\Brave-Browser\Application\brave.exe` → `%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data`).
+/// A raiz é onde o Chromium escreve `DevToolsActivePort`; o perfil
+/// (`Default` etc.) entra por `--profile-directory`.
 #[cfg(windows)]
 fn vendor_user_data_dir(local_app_data: &Path, exe: &Path) -> Option<PathBuf> {
     let name = exe.file_name()?.to_string_lossy().to_lowercase();
+    let exe_str = exe.to_string_lossy().to_lowercase();
+
     let vendor = if name == "brave.exe" {
-        r"BraveSoftware\Brave-Browser\User Data"
+        "BraveSoftware\\Brave-Browser\\User Data"
     } else if name == "msedge.exe" {
-        r"Microsoft\Edge\User Data"
+        "Microsoft\\Edge\\User Data"
     } else if name == "chrome.exe" {
-        if exe
-            .to_string_lossy()
-            .to_lowercase()
-            .contains(r"\chromium\")
-        {
-            r"Chromium\User Data"
+        if exe_str.contains("\\chromium\\") {
+            "Chromium\\User Data"
         } else {
-            r"Google\Chrome\User Data"
+            "Google\\Chrome\\User Data"
         }
+    } else if (name == "launcher.exe" || name == "opera.exe")
+        && (exe_str.contains("operagx") || exe_str.contains("opera gx"))
+    {
+        // Opera GX: raiz do User Data — `Default` entra em profile_directory.
+        // (Antes devolvia `OPR\Opera GX\Default` e o join com `Default`
+        // criava `...\Default\Default`, que não existe: a cópia do perfil
+        // real do Opera GX nunca funcionou — sessões perdidas no lançamento.)
+        "OPR\\Opera GX"
     } else {
         return None;
     };
     Some(local_app_data.join(vendor))
+}
+
+/// Raiz do User Data real do browser detectado (perfil com as sessões).
+fn real_user_data_root(exe: &Path) -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+    vendor_user_data_dir(&local, exe)
 }
 
 #[cfg(not(windows))]
@@ -107,116 +294,6 @@ pub fn real_profile_dir(config: &Config) -> Option<PathBuf> {
     Some(user_data.join(profile_directory))
 }
 
-/// Ficheiros/pastas essenciais para preservar login: chave de cifra, cookies,
-/// dados de login/autofill e localStorage (a lista que a sonda de sessão validou).
-const PROFILE_ESSENTIALS_ROOT: &[&str] = &["Local State"];
-const PROFILE_ESSENTIALS: &[&str] = &[
-    "Preferences",
-    "Secure Preferences",
-    "Login Data",
-    "Login Data-journal",
-    "Web Data",
-];
-const PROFILE_ESSENTIALS_NETWORK: &[&str] = &[
-    "Cookies",
-    "Cookies-journal",
-    "Cookies-wal",
-    "Cookies-shm",
-    "Device Bound Sessions",
-    "Device Bound Sessions-journal",
-    "TransportSecurity",
-    "Trust Tokens",
-    "Trust Tokens-journal",
-];
-
-/// Copia robusta com 3 tentativas (o browser pode manter o ficheiro aberto).
-fn robust_copy(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut last = Ok(());
-    for attempt in 0..3 {
-        match std::fs::copy(from, to) {
-            Ok(_) => return Ok(()),
-            Err(error) => {
-                last = Err(error);
-                if attempt < 2 {
-                    std::thread::sleep(Duration::from_millis(400));
-                }
-            }
-        }
-    }
-    last
-}
-
-fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let src = entry.path();
-        let dst = to.join(entry.file_name());
-        if src.is_dir() {
-            copy_dir_all(&src, &dst)?;
-        } else {
-            let _ = robust_copy(&src, &dst);
-        }
-    }
-    Ok(())
-}
-
-/// Copia o essencial do perfil real do browser para o perfil dedicado.
-/// Devolve quantos ficheiros/pastas foram copiados. Falha se o browser estiver
-/// a correr com o perfil real (ficheiros bloqueados) — aí é melhor fechar as
-/// janelas e tentar de novo, para não deixar uma cópia incompleta (cookies sem
-/// a chave de cifra dariam logout na mesma).
-pub fn copy_profile_essentials(src: &Path, dst: &Path) -> Result<usize> {
-    let mut copied = 0usize;
-
-    // Raiz do User Data: chave de cifra + preferências do browser.
-    let src_root = src.parent().context("perfil real sem pasta pai")?;
-    let dst_root = dst.parent().context("perfil dedicado sem pasta pai")?;
-    std::fs::create_dir_all(dst_root).with_context(|| format!("criando {}", dst_root.display()))?;
-    for name in PROFILE_ESSENTIALS_ROOT {
-        let from = src_root.join(name);
-        if from.is_file() {
-            robust_copy(&from, &dst_root.join(name)).with_context(|| {
-                format!(
-                    "copiando {} — o browser está aberto? Feche todas as janelas e tente de novo.",
-                    name
-                )
-            })?;
-            copied += 1;
-        }
-    }
-
-    // Perfil: preferências, dados de login e rede (cookies).
-    std::fs::create_dir_all(dst).with_context(|| format!("criando {}", dst.display()))?;
-    let network = dst.join("Network");
-    std::fs::create_dir_all(&network).ok();
-
-    for name in PROFILE_ESSENTIALS {
-        let from = src.join(name);
-        if from.is_file() {
-            robust_copy(&from, &dst.join(name))?;
-            copied += 1;
-        }
-    }
-    for name in PROFILE_ESSENTIALS_NETWORK {
-        let from = src.join("Network").join(name);
-        if from.is_file() {
-            robust_copy(&from, &network.join(name))?;
-            copied += 1;
-        }
-    }
-
-    // localStorage (leveldb inteiro, para não misturar gerações).
-    let ls_src = src.join("Local Storage").join("leveldb");
-    if ls_src.is_dir() {
-        let ls_dst = dst.join("Local Storage").join("leveldb");
-        let _ = std::fs::remove_dir_all(&ls_dst);
-        copy_dir_all(&ls_src, &ls_dst)?;
-        copied += 1;
-    }
-
-    Ok(copied)
-}
 
 const JS_FILE_INPUT: &str = r#"(() => {
   const scope = Array.from(document.querySelectorAll('dialog[open]')).filter(el => el.offsetWidth || el.offsetHeight).pop() || Array.from(document.querySelectorAll('div[role="dialog"], .jobs-easy-apply-modal')).pop() || document;
@@ -229,6 +306,12 @@ const JS_FILE_INPUT_PENDING: &str = r#"(() => {
   return Array.from(scope.querySelectorAll('input[type="file"]')).some(i => !i.files || i.files.length === 0);
 })()"#;
 
+/// Caminho do browser a usar: config → predefinido do Windows (exe real) →
+/// Opera GX dinâmico → lista de candidatos.
+///
+/// O predefinido do Windows tem prioridade: é o browser do utilizador, com as
+/// sessões dele. Se não for Chromium (ex.: Firefox), a automação não é
+/// possível — a app diz isso em vez de substituir o browser em silêncio.
 pub fn detect_browser(configured: &str) -> Result<String> {
     if !configured.trim().is_empty() {
         if Path::new(configured).exists() {
@@ -236,19 +319,33 @@ pub fn detect_browser(configured: &str) -> Result<String> {
         }
         bail!("browser_path configurado não existe: {configured}");
     }
+    if let Some(progid) = windows_url_progid() {
+        if let Some(exe) = exe_from_progid_command(&progid) {
+            if is_chromium_family(Path::new(&exe)) {
+                return Ok(exe);
+            }
+            let nome = Path::new(&exe)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| exe.clone());
+            bail!(
+                "o browser predefinido é {nome} ({exe}) e não é baseado em Chromium — \
+                 a automação só funciona com Chrome, Edge, Brave ou Opera GX. \
+                 Escolhe outro browser em Definições → Dados → Browser."
+            );
+        }
+    }
+    if let Some(exe) = find_opera_gx() {
+        return Ok(exe);
+    }
     for candidate in BROWSER_CANDIDATES {
         if Path::new(candidate).exists() {
             return Ok((*candidate).to_string());
         }
     }
-    bail!("Nenhum Chromium (Chrome/Edge/Brave) encontrado. Ajuste browser_path no config.json")
+    bail!("Nenhum Chromium (Chrome/Edge/Brave/Opera GX) encontrado. Ajuste browser_path no config.json")
 }
 
-/// Resolve um caminho configurado (`user_data_dir`): absoluto fica igual,
-/// relativo resolve contra a pasta de dados da app.
-fn abs_path(p: &str) -> PathBuf {
-    crate::paths::resolve(p)
-}
 
 /// Verdadeiro se outra instância do browser está a usar o perfil `udd`.
 ///
@@ -300,203 +397,203 @@ fn profile_in_use(_udd: &Path) -> bool {
     false
 }
 
-/// Árvore de processos do browser lançado pela app.
-///
-/// O Chromium relança-se noutro processo ao arrancar: o `Child` devolvido pelo
-/// `spawn` sai de imediato (código 0) e o browser real é outro processo. Querer
-/// fechar o browser pelo `Child` nunca funcionaria, e deixar a app a meio
-/// deixaria o browser aberto com o perfil bloqueado. Um job object apanha o
-/// browser real e tudo o que ele abrir — e com `KILL_ON_JOB_CLOSE` morre com a
-/// app, se a app morrer primeiro.
-#[cfg(windows)]
-struct BrowserJob {
-    handle: Option<windows::Win32::Foundation::HANDLE>,
-}
-
-#[cfg(windows)]
-impl BrowserJob {
-    fn new() -> Self {
-        Self { handle: None }
-    }
-
-    /// Cria o job e associa o processo lançado (e o que ele vier a lançar).
-    fn attach(child: &Child) -> Self {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-
-        let mut job = Self::new();
-        let Ok(handle) = (unsafe { CreateJobObjectW(None, None) }) else {
-            return job;
-        };
-
-        // Moral da história: se a app for encerrada sem fechar o browser, o
-        // browser morre com ela em vez de ficar órfão com o perfil preso.
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        unsafe {
-            let _ = SetInformationJobObject(
-                handle,
-                JobObjectExtendedLimitInformation,
-                std::ptr::from_ref(&limits).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            let process = HANDLE(child.as_raw_handle().cast());
-            if AssignProcessToJobObject(handle, process).is_err() {
-                // A app já pode estar dentro de outro job (raro): sem rede de
-                // segurança, o fecho continua a ser feito via CDP.
-                let _ = CloseHandle(handle);
-                return job;
-            }
-        }
-        job.handle = Some(handle);
-        job
-    }
-
-    /// Mata tudo o que o job contém (browser real e processos filhos).
-    fn terminate(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            unsafe {
-                let _ = windows::Win32::System::JobObjects::TerminateJobObject(handle, 0);
-                let _ = windows::Win32::Foundation::CloseHandle(handle);
-            }
-        }
-    }
-}
-
-#[cfg(not(windows))]
-struct BrowserJob;
-
-#[cfg(not(windows))]
-impl BrowserJob {
-    fn new() -> Self {
-        Self
-    }
-
-    fn attach(_child: &Child) -> Self {
-        Self
-    }
-
-    fn terminate(&mut self) {}
-}
-
+/// Sessão ativa: browser (do utilizador, perfil real) e a aba que a app usa.
+/// A app NUNCA fecha o browser — só as abas que abriu (ADR-19).
 pub struct BrowserSession {
     pub browser: Browser,
     pub page: Page,
-    job: BrowserJob,
-    launched: bool,
 }
 
 impl BrowserSession {
-    pub fn launched_by_app(&self) -> bool {
-        self.launched
+    /// Fecha apenas a aba da app. O browser é o do utilizador, com as sessões
+    /// reais dele, e continua aberto depois da execução.
+    pub async fn shutdown(self) {
+        let _ = self.page.close().await;
+    }
+}
+
+/// Estado do browser para o modo launch, antes de correr a automação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserState {
+    /// Instância viva com porta de debug (aberta pela app antes): re-anexa.
+    Reusable,
+    /// Nada aberto: lança como sempre.
+    Free,
+    /// Browser aberto com o mesmo perfil mas SEM porta de debug: o CDP não
+    /// consegue anexar — é preciso reiniciá-lo pela app (takeover, com a
+    /// confirmação do utilizador na UI).
+    TakeoverRequired,
+}
+
+/// Estado do browser antes de um run (preflight da UI).
+pub fn browser_state(config: &Config) -> Result<BrowserState> {
+    let exe = detect_browser(&config.browser_path)?;
+    let udd = real_user_data_root(Path::new(&exe))
+        .with_context(|| format!("não sei onde está o perfil de {}", browser_name(&exe)))?;
+    if live_debug_instance(&udd).is_some() {
+        return Ok(BrowserState::Reusable);
+    }
+    if profile_in_use(&udd) {
+        return Ok(BrowserState::TakeoverRequired);
+    }
+    Ok(BrowserState::Free)
+}
+
+/// PID do processo que detém o lockfile do `udd` (Restart Manager do
+/// Windows — é a forma correta de saber quem tem um ficheiro em exclusivo).
+#[cfg(windows)]
+fn process_holding_profile(udd: &Path) -> Option<u32> {
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::System::RestartManager::{
+        RmEndSession, RmGetList, RmRegisterResources, RmStartSession, RM_PROCESS_INFO,
+    };
+
+    const ERROR_SUCCESS: u32 = 0;
+    const ERROR_MORE_DATA: u32 = 234;
+    let lockfile = udd.join("lockfile");
+    if !lockfile.is_file() {
+        return None;
+    }
+    // Chave de sessão obrigatória (null dá ERROR_BAD_ARGUMENTS nesta build).
+    let key: Vec<u16> = "laa-browser-takeover".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut session = 0u32;
+    let start =
+        unsafe { RmStartSession(&mut session, None, PWSTR::from_raw(key.as_ptr() as *mut u16)) };
+    if start.0 != ERROR_SUCCESS {
+        return None;
     }
 
-    /// Fecha o navegador apenas quando foi o app que o abriu. Um navegador
-    /// externo do utilizador (`launch_browser = false`) nunca é fechado.
-    pub async fn shutdown(mut self) {
-        if !self.launched {
-            return;
+    let found = (|| -> Option<u32> {
+        let path = HSTRING::from(lockfile.to_string_lossy().as_ref());
+        let paths = [PCWSTR(path.as_ptr())];
+        if unsafe { RmRegisterResources(session, Some(&paths), None, None) }.0 != ERROR_SUCCESS {
+            return None;
         }
 
-        let _ = tokio::time::timeout(Duration::from_secs(8), self.browser.close()).await;
+        // 1.ª chamada sem buffer: devolve o nº de processos (ERROR_MORE_DATA).
+        let mut needed = 0u32;
+        let mut size = 0u32;
+        let mut reasons = 0u32;
+        let first = unsafe { RmGetList(session, &mut needed, &mut size, None, &mut reasons) };
+        if first.0 != ERROR_SUCCESS && first.0 != ERROR_MORE_DATA {
+            return None;
+        }
+        if needed == 0 {
+            return None;
+        }
+        let mut infos = vec![RM_PROCESS_INFO::default(); needed as usize];
+        let mut size = needed;
+        let second = unsafe {
+            RmGetList(session, &mut needed, &mut size, Some(infos.as_mut_ptr()), &mut reasons)
+        };
+        if second.0 != ERROR_SUCCESS {
+            return None;
+        }
+        infos.first().map(|info| info.Process.dwProcessId)
+    })();
 
-        // Se o browser não fechou sozinho, o job fecha-o (não há `Child` a
-        // esperar: o processo lançado relançou o browser e já saiu).
-        self.job.terminate();
+    unsafe {
+        let _ = RmEndSession(session);
     }
+    found
 }
 
-impl Drop for BrowserSession {
-    fn drop(&mut self) {
-        // Sessão descartada sem `shutdown` (ex.: thread abortada): o browser
-        // lançado não fica órfão.
-        self.job.terminate();
-    }
-}
-
-/// Abre o navegador (modo launch) e espera o arquivo DevToolsActivePort surgir.
-/// O job devolvido contém o browser real e serve para o encerrar no fim.
-fn launch_and_discover(config: &Config, locale: &str) -> Result<(String, BrowserJob)> {
+/// Reinicia o browser para a app poder assumir a sessão (takeover): mata a
+/// instância sem porta de debug — a UI só chega aqui após UMA confirmação
+/// explícita do utilizador (o dono rejeitou o passo manual "fecha o browser",
+/// D-01) — e espera o perfil libertar. O lançamento seguinte reabre o browser
+/// com `--restore-last-session`, trazendo as abas do utilizador de volta.
+pub fn take_over_browser(config: &Config) -> Result<()> {
     let exe = detect_browser(&config.browser_path)?;
-    // Usa sempre o perfil dedicado da app, lançado diretamente e sempre pelo
-    // mesmo caminho. A reutilização do perfil real do browser através de uma
-    // junction foi removida: o Chromium/Brave 136+ apagava as cookies de
-    // autenticação desse perfil quando aberto por um caminho diferente
-    // (incidente de 2026-12-16). O login ao LinkedIn faz-se uma vez nesta
-    // janela e fica guardado no perfil dedicado.
-    let udd = abs_path(&config.user_data_dir);
-    std::fs::create_dir_all(&udd)
-        .with_context(|| format!("criando diretório de perfil {}", udd.display()))?;
+    let udd = real_user_data_root(Path::new(&exe))
+        .with_context(|| format!("não sei onde está o perfil de {}", browser_name(&exe)))?;
+    if !profile_in_use(&udd) {
+        return Ok(()); // nada para assumir
+    }
 
-    // Um `user-data-dir` só suporta uma instância: se outra janela já o detém,
-    // lançar outra não abriria nada (a linha de comandos iria para essa
-    // janela).
+    #[cfg(windows)]
+    {
+        let pid = process_holding_profile(&udd).context(
+            "não encontrei o processo do browser a usar o perfil (Restart Manager)",
+        )?;
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status()
+            .context("falha ao executar taskkill")?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && profile_in_use(&udd) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if profile_in_use(&udd) {
+            bail!(
+                "o perfil {} continua preso 15s depois de encerrar o browser (PID {pid}).",
+                udd.display()
+            );
+        }
+        let _ = crate::paths::write_debug_log(
+            "browser-takeover.txt",
+            &format!("browser reiniciado para modo de automação (PID {pid})"),
+        );
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = udd;
+        bail!("o reinício automático do browser só está disponível no Windows")
+    }
+}
+
+/// Abre (ou re-anexa) o navegador no modo launch e devolve a URL WebSocket
+/// de debug.
+fn launch_and_discover(config: &Config, locale: &str) -> Result<String> {
+    let exe = detect_browser(&config.browser_path)?;
+    // Perfil REAL do browser escolhido: o próprio User Data onde vivem as
+    // sessões (LinkedIn, Google, …). O perfil dedicado com cópia falhava
+    // (snapshot incompleto; Opera GX nem acertava o caminho) e deixava o
+    // utilizador sem sessão no arranque — ADR-19.
+    let udd = real_user_data_root(Path::new(&exe)).with_context(|| {
+        format!(
+            "não sei onde está o perfil de {} ({exe})",
+            browser_name(&exe)
+        )
+    })?;
+    // Instância persistente: se a app já abriu o browser e ele continua vivo
+    // com porta de debug, re-anexa em vez de lançar outra. O utilizador pode
+    // ter-nos aberto links à vontade — a sessão vive no perfil real.
+    if let Some(ws) = live_debug_instance(&udd) {
+        return Ok(ws);
+    }
+    // Um `user-data-dir` só suporta uma instância: se outra janela já o detém
+    // sem porta de debug, o CDP não consegue anexar — a UI trata isto com
+    // `browser_state`/`take_over_browser` antes de chegar aqui.
     if profile_in_use(&udd) {
         bail!(
-            "o perfil {} já está a ser usado por outra janela do navegador. \
-             Feche TODAS as janelas desse navegador e tente novamente.",
+            "o browser está aberto com o perfil {} mas sem porta de automação. \
+             Reinicia-o a partir da app (confirma o diálogo) — as abas voltam.",
             udd.display()
         );
     }
+    let _ = crate::paths::write_debug_log(
+        "browser-profile-real.txt",
+        &format!("{exe} → perfil real {}", udd.display()),
+    );
+    let profile_dir = if config.profile_directory.trim().is_empty() {
+        "Default".to_string()
+    } else {
+        config.profile_directory.clone()
+    };
 
-    // Um ficheiro DevToolsActivePort de uma execução anterior aponta para uma
-    // porta morta. Apagá-lo antes de lançar evita ligar ao browser errado.
+    // Um DevToolsActivePort de uma execução anterior aponta para uma porta
+    // morta: apaga-o ANTES de lançar para a espera abaixo só ver o ficheiro
+    // novo (apagá-lo depois do spawn podia apagar o ficheiro fresco).
     let port_file = udd.join("DevToolsActivePort");
     let _ = std::fs::remove_file(&port_file);
 
-    // Sessões do utilizador: copia cookies/login/localStorage do perfil real
-    // do browser escolhido para o perfil dedicado. É uma CÓPIA (não uma
-    // junction) — a junction fazia o Chromium 136+ apagar as cookies de
-    // autenticação do perfil real (incidente de 2026-12-16).
-    if config.use_real_profile {
-        match real_profile_dir(config) {
-            Some(real) if real.is_dir() => {
-                let target = udd.join(if config.profile_directory.trim().is_empty() {
-                    "Default".to_string()
-                } else {
-                    config.profile_directory.clone()
-                });
-                match copy_profile_essentials(&real, &target) {
-                    Ok(count) => {
-                        let _ = crate::paths::write_debug_log(
-                            "browser-profile-copy.txt",
-                            &format!(
-                                "copiados {count} itens de {} para {}",
-                                real.display(),
-                                target.display()
-                            ),
-                        );
-                    }
-                    Err(error) => {
-                        let _ = crate::paths::write_debug_log(
-                            "browser-error.txt",
-                            &format!("cópia do perfil real falhou: {error:#}"),
-                        );
-                        bail!(
-                            "não consegui copiar as sessões do teu perfil do browser ({error:#}). \
-                             Fecha TODAS as janelas do browser e tenta de novo — ou desliga \
-                             \"usar o meu perfil\" nas definições de browser."
-                        );
-                    }
-                }
-            }
-            _ => {
-                let _ = crate::paths::write_debug_log(
-                    "browser-profile-copy.txt",
-                    "perfil real não encontrado; a usar perfil dedicado (login manual).",
-                );
-            }
-        }
-    }
-
-    let child = std::process::Command::new(&exe)
+    // Sem job object e sem guarda do `Child`: o browser lançado é o browser do
+    // utilizador e sobrevive ao fim da app (a app nunca o fecha nem o mata).
+    let _ = std::process::Command::new(&exe)
         .arg(format!("--user-data-dir={}", udd.display()))
-        .arg(format!("--profile-directory={}", config.profile_directory))
+        .arg(format!("--profile-directory={profile_dir}"))
         .arg("--remote-debugging-port=0")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
@@ -505,85 +602,107 @@ fn launch_and_discover(config: &Config, locale: &str) -> Result<(String, Browser
         .arg("--window-size=1440,950")
         .arg(format!("--lang={locale}"))
         .arg(format!("--accept-lang={locale}"))
+        // Após um takeover (browser morto à força), o Chromium reabre as
+        // abas anteriores em vez de as perder.
+        .arg("--restore-last-session")
         .arg("about:blank")
         .spawn()
         .context("falha ao iniciar o navegador")?;
-    let job = BrowserJob::attach(&child);
 
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         if let Ok(content) = std::fs::read_to_string(&port_file) {
-            let mut lines = content.lines();
-            if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
-                if let Ok(p) = port.trim().parse::<u16>() {
-                    return Ok((format!("ws://127.0.0.1:{}{}", p, path.trim()), job));
+            if let Some((port, _)) = parse_devtools_port_file(&content) {
+                // Só conta quando o endpoint CDP responde de facto.
+                if let Some(ws) = probe_cdp_port(port) {
+                    return Ok(ws);
                 }
             }
         }
         // O processo lançado pode morrer de imediato com código 0: o Chromium
-        // relança-se noutro processo, que é o browser real (e está no job).
-        // Tratar a morte do processo lançado como falha — como se fazia antes —
-        // reprovava o arranque mesmo quando tudo corria bem.
+        // relança-se noutro processo, que é o browser real. Tratar a morte do
+        // processo lançado como falha reprovaria o arranque.
         std::thread::sleep(Duration::from_millis(300));
     }
 
-    // Sem porta de debug: ou o perfil ficou nas mãos de outra instância (que
-    // recebeu a linha de comandos), ou o browser simplesmente não arrancou.
+    // Sem porta de debug: alguém took o perfil entretanto, ou o browser não
+    // arrancou.
     if profile_in_use(&udd) {
         bail!(
-            "o perfil {} continua em uso por outra janela do navegador e não aceitou o \
-             lançamento. Feche TODAS as janelas desse navegador e tente novamente.",
+            "o perfil {} ficou nas mãos de outra instância durante o lançamento. \
+             Confirma o reinício do browser na app e tenta de novo.",
             udd.display()
         );
     }
     bail!(
         "o navegador não abriu a porta de debug em 30s. \
-         Feche TODAS as janelas do navegador e tente de novo (o perfil pode estar em uso), \
-         ou use launch_browser=false com o navegador já aberto em modo debug."
+         Tenta de novo, ou use launch_browser=false com o navegador já aberto em modo debug."
     )
+}
+
+/// Conteúdo do `DevToolsActivePort` → (porta, caminho do browser).
+fn parse_devtools_port_file(content: &str) -> Option<(u16, String)> {
+    let mut lines = content.lines();
+    let port = lines.next()?.trim().parse().ok()?;
+    let path = lines.next()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    Some((port, path.to_string()))
+}
+
+/// Handshake CDP numa porta local: devolve a `webSocketDebuggerUrl` se houver
+/// um browser vivo a escutar (instância persistente re-anexável).
+fn probe_cdp_port(port: u16) -> Option<String> {
+    use std::io::{Read, Write};
+    let addr = format!("127.0.0.1:{port}");
+    let mut stream = std::net::TcpStream::connect(&addr).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    stream
+        .write_all(
+            format!("GET /json/version HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .ok()?;
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf).ok()?;
+    let body = buf.split("\r\n\r\n").nth(1)?;
+    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    v["webSocketDebuggerUrl"].as_str().map(str::to_string)
+}
+
+/// Instância viva com porta de debug neste `udd` (a app abriu o browser antes
+/// e ele continua aberto): porta do `DevToolsActivePort` + handshake CDP.
+fn live_debug_instance(udd: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(udd.join("DevToolsActivePort")).ok()?;
+    let (port, _) = parse_devtools_port_file(&content)?;
+    probe_cdp_port(port)
 }
 
 /// Descobre a URL WebSocket de um navegador já aberto com --remote-debugging-port.
 fn discover_existing(port: u16) -> Result<String> {
-    use std::io::{Read, Write};
-    let addr = format!("127.0.0.1:{port}");
-    let mut stream = std::net::TcpStream::connect(&addr).with_context(|| {
-        format!("nada escutando em {addr}. Abra o navegador com --remote-debugging-port={port}")
-    })?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.write_all(
-        format!("GET /json/version HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
-            .as_bytes(),
-    )?;
-    let mut buf = String::new();
-    stream.read_to_string(&mut buf)?;
-    let body = buf
-        .split("\r\n\r\n")
-        .nth(1)
-        .context("resposta HTTP inválida")?;
-    let v: serde_json::Value = serde_json::from_str(body.trim()).context("JSON inválido do CDP")?;
-    v["webSocketDebuggerUrl"]
-        .as_str()
-        .map(str::to_string)
-        .context("webSocketDebuggerUrl não encontrado")
+    probe_cdp_port(port).with_context(|| {
+        format!(
+            "nada escutando em 127.0.0.1:{port}. Abra o navegador com --remote-debugging-port={port}"
+        )
+    })
 }
 
 /// Arranca/conecta ao navegador e devolve a sessão completa.
-/// `locale` é aplicado via `--lang`/`--accept-lang` quando o app abre o browser.
+/// `locale` é aplicado via `--lang`/`--accept-lang` quando a app abre o browser.
 pub async fn start_browser(config: &Config, locale: &str) -> Result<BrowserSession> {
-    let (ws_url, job, launched) = if config.launch_browser {
+    let ws_url = if config.launch_browser {
         let launched = launch_and_discover(config, locale);
         if let Err(ref error) = launched {
             crate::paths::write_debug_log("browser-error.txt", &format!("{error:#}"));
         }
-        let (url, job) = launched?;
-        (url, job, true)
+        launched?
     } else {
         let found = discover_existing(config.cdp_port);
         if let Err(ref error) = found {
             crate::paths::write_debug_log("browser-error.txt", &format!("{error:#}"));
         }
-        (found?, BrowserJob::new(), false)
+        found?
     };
 
     let (browser, mut handler) = Browser::connect(ws_url)
@@ -613,12 +732,7 @@ pub async fn start_browser(config: &Config, locale: &str) -> Result<BrowserSessi
         .new_page("about:blank")
         .await
         .context("abrindo aba")?;
-    Ok(BrowserSession {
-        browser,
-        page,
-        job,
-        launched,
-    })
+    Ok(BrowserSession { browser, page })
 }
 
 /// `true` se a ligação CDP ao navegador ainda responde.
@@ -825,6 +939,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn parses_devtools_port_file() {
+        assert_eq!(
+            parse_devtools_port_file("12345\n/dev/browser/AAAABBBB\n"),
+            Some((12345, "/dev/browser/AAAABBBB".to_string()))
+        );
+        assert_eq!(parse_devtools_port_file("notaport\n/x\n"), None);
+        assert_eq!(parse_devtools_port_file("12345\n"), None);
+        assert_eq!(parse_devtools_port_file(""), None);
+    }
+
+    /// Instância viva só conta com endpoint CDP de facto: sem ficheiro ou com
+    /// porta morta, `None` (o launch segue o caminho normal).
+    #[test]
+    fn live_debug_instance_needs_live_port() {
+        let dir = temp_dir("live-debug");
+        assert!(live_debug_instance(&dir).is_none());
+        std::fs::write(dir.join("DevToolsActivePort"), "1\n/x\n").unwrap();
+        assert!(live_debug_instance(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Handshake CDP contra um servidor falso: devolve a webSocketDebuggerUrl.
+    #[test]
+    fn probe_cdp_port_reads_fake_endpoint() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body =
+                    r#"{"Browser":"Brave/136","webSocketDebuggerUrl":"ws://127.0.0.1:9/dev/browser/xyz"}"#;
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}")
+                        .as_bytes(),
+                );
+            }
+        });
+        assert_eq!(
+            probe_cdp_port(port).as_deref(),
+            Some("ws://127.0.0.1:9/dev/browser/xyz")
+        );
+    }
+
+    /// O Restart Manager devolve o PID de quem detém o lockfile em exclusivo
+    /// (aqui, o próprio processo de teste — determinístico).
+    #[test]
+    #[cfg(windows)]
+    fn restart_manager_finds_profile_holder() {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE};
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_ALWAYS,
+        };
+
+        let dir = temp_dir("rm-holder");
+        let lockfile = dir.join("lockfile");
+        std::fs::write(&lockfile, b"").unwrap();
+
+        let file = HSTRING::from(lockfile.to_string_lossy().as_ref());
+        let handle = unsafe {
+            CreateFileW(
+                &file,
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .expect("abrindo lockfile em exclusivo");
+
+        let pid = process_holding_profile(&dir);
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        assert_eq!(pid, Some(std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("laa-profile-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -832,44 +1029,82 @@ mod tests {
         dir
     }
 
+    #[cfg(windows)]
     #[test]
-    fn copies_profile_essentials() {
-        let root = temp_dir("copy-essentials");
-        let src = root.join("User Data").join("Default");
-        std::fs::create_dir_all(src.join("Network")).unwrap();
-        std::fs::create_dir_all(src.join("Local Storage").join("leveldb")).unwrap();
-        std::fs::write(root.join("User Data").join("Local State"), b"key").unwrap();
-        std::fs::write(src.join("Preferences"), b"{}").unwrap();
-        std::fs::write(src.join("Network").join("Cookies"), b"cookies").unwrap();
-        std::fs::write(src.join("Local Storage").join("leveldb").join("000003.log"), b"log").unwrap();
+    fn vendor_user_data_dir_maps_known_browsers() {
+        let local = Path::new(r"C:\Users\u\AppData\Local");
+        let brave = vendor_user_data_dir(
+            local,
+            Path::new(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        )
+        .unwrap();
+        assert!(brave.ends_with(r"BraveSoftware\Brave-Browser\User Data"));
+        let edge = vendor_user_data_dir(
+            local,
+            Path::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        )
+        .unwrap();
+        assert!(edge.ends_with(r"Microsoft\Edge\User Data"));
+        let chrome = vendor_user_data_dir(
+            local,
+            Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        )
+        .unwrap();
+        assert!(chrome.ends_with(r"Google\Chrome\User Data"));
+        // Opera GX: raiz do User Data (o Default entra em profile_directory).
+        let opera = vendor_user_data_dir(
+            local,
+            Path::new(r"C:\Users\u\AppData\Local\Programs\Opera GX\opera.exe"),
+        )
+        .unwrap();
+        assert_eq!(opera, local.join(r"OPR\Opera GX"));
+        assert!(vendor_user_data_dir(local, Path::new(r"C:\tools\outro.exe")).is_none());
+    }
 
-        let dst = root.join("dedicated").join("Default");
-        let count = copy_profile_essentials(&src, &dst).unwrap();
-        assert!(count >= 4, "copiados {count} itens");
-        // "Local State" vive na raiz do User Data (junto à chave de cifra).
-        assert_eq!(std::fs::read(dst.parent().unwrap().join("Local State")).unwrap(), b"key");
-        assert_eq!(std::fs::read(dst.join("Network").join("Cookies")).unwrap(), b"cookies");
+    #[test]
+    fn parses_open_command_value() {
+        // Saída típica de `reg query HKCR\<ProgId>\shell\open\command /ve`.
+        let line = r#"    (Default)    REG_SZ    "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe" -- "%1""#;
         assert_eq!(
-            std::fs::read(dst.join("Local Storage").join("leveldb").join("000003.log")).unwrap(),
-            b"log"
+            parse_open_command_value(line).as_deref(),
+            Some(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe")
         );
-        let _ = std::fs::remove_dir_all(&root);
+        // Opera novo (sem args) e caminhos sem aspas.
+        assert_eq!(
+            parse_open_command_value(r#"(Default)    REG_SZ    C:\Users\u\opera.exe"#).as_deref(),
+            Some(r"C:\Users\u\opera.exe")
+        );
+        assert_eq!(parse_open_command_value(""), None);
+        assert_eq!(parse_open_command_value("   "), None);
+    }
+
+    #[test]
+    fn chromium_family_recognized() {
+        assert!(is_chromium_family(Path::new(
+            r"C:\Program Files\BraveSoftware\brave.exe"
+        )));
+        assert!(is_chromium_family(Path::new(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        )));
+        assert!(is_chromium_family(Path::new(
+            r"C:\Users\u\AppData\Local\Programs\Opera GX\opera.exe"
+        )));
+        assert!(is_chromium_family(Path::new(
+            r"C:\Users\u\AppData\Local\Programs\Opera GX\launcher.exe"
+        )));
+        assert!(!is_chromium_family(Path::new(
+            r"C:\Program Files\Mozilla Firefox\firefox.exe"
+        )));
     }
 
     #[cfg(windows)]
     #[test]
-    fn vendor_user_data_dir_maps_known_browsers() {
-        let local = Path::new(r"C:\Users\alguem\AppData\Local");
-        let brave = vendor_user_data_dir(local, Path::new(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"))
-            .expect("brave");
-        assert!(brave.ends_with(r"BraveSoftware\Brave-Browser\User Data"));
-        let edge = vendor_user_data_dir(local, Path::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"))
-            .expect("edge");
-        assert!(edge.ends_with(r"Microsoft\Edge\User Data"));
-        let chrome = vendor_user_data_dir(local, Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"))
-            .expect("chrome");
-        assert!(chrome.ends_with(r"Google\Chrome\User Data"));
-        assert!(vendor_user_data_dir(local, Path::new(r"C:\tools\outro.exe")).is_none());
+    fn detect_browser_auto_finds_installed() {
+        // Sem browser configurado: predefinido do Windows (exe real) ou
+        // candidatos instalados. Tem de devolver um Chromium existente.
+        let exe = detect_browser("").expect("nenhum browser encontrado neste PC");
+        assert!(Path::new(&exe).exists(), "{exe} não existe");
+        assert!(is_chromium_family(Path::new(&exe)));
     }
 
     #[test]
@@ -879,5 +1114,21 @@ mod tests {
             assert!(!info.name.is_empty());
             assert!(Path::new(&info.path).exists());
         }
+    }
+
+    #[test]
+    fn parses_progid_from_reg_query_output() {
+        let output = "\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice\n    ProgId    REG_SZ    BraveHTML\n\n";
+        assert_eq!(
+            parse_progid_from_reg_output(output).as_deref(),
+            Some("BraveHTML")
+        );
+        assert_eq!(parse_progid_from_reg_output("ERROR: Invalid syntax."), None);
+    }
+
+    #[test]
+    fn browser_name_detects_opera() {
+        assert_eq!(browser_name("C:\\Program Files\\Opera\\Launcher.exe"), "Opera");
+        assert_eq!(browser_name("C:\\Program Files\\Opera GX\\launcher.exe"), "Opera");
     }
 }
