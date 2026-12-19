@@ -42,6 +42,32 @@ pub fn browser_name(exe: &str) -> &'static str {
     }
 }
 
+/// `Command` para lançar ferramentas de consola sem janela: numa app GUI sem
+/// consola própria, o Windows aloca um conhost novo por cada child de
+/// subsystem de consola — `reg` (deteção de browser) e `taskkill` (takeover)
+/// são, verificado no cabeçalho PE; eram as janelas de terminal do dono. O
+/// ajudante cobre todos os launches (o exe do browser é GUI e não abre
+/// consola, mas um launcher pode ser diferente). `CREATE_NO_WINDOW` esconde a
+/// consola do child e stdin fica nulo (nenhuma destas ferramentas lê do
+/// stdin); stdout/stderr ficam ao critério de cada call site — os `reg`
+/// capturam com `.output()` (um `Stdio::null()` explícito descartaria essa
+/// captura), e os que não capturam nullam-nos. Fora do Windows é um launch
+/// normal.
+#[cfg(windows)]
+fn no_window(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}
+
+#[cfg(not(windows))]
+fn no_window(program: &str) -> std::process::Command {
+    std::process::Command::new(program)
+}
+
 /// Browsers instalados, por ordem de preferência (para o utilizador escolher).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BrowserInfo {
@@ -110,7 +136,7 @@ fn parse_open_command_value(value: &str) -> Option<String> {
 #[cfg(windows)]
 fn exe_from_progid_command(progid: &str) -> Option<String> {
     let key = format!(r"HKCR\{progid}\shell\open\command");
-    let output = std::process::Command::new("reg")
+    let output = no_window("reg")
         .args(["query", &key, "/ve"])
         .output()
         .ok()?;
@@ -159,7 +185,7 @@ fn parse_progid_from_reg_output(output: &str) -> Option<String> {
 /// ProgId de associação URL do Windows (`http\UserChoice`), ou `None`.
 #[cfg(windows)]
 fn windows_url_progid() -> Option<String> {
-    let output = std::process::Command::new("reg")
+    let output = no_window("reg")
         .args([
             "query",
             r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
@@ -238,9 +264,16 @@ fn find_opera_gx() -> Option<String> {
 /// Pasta `User Data` raiz de um browser a partir do executável
 /// (ex.: `...\Brave-Browser\Application\brave.exe` → `%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data`).
 /// A raiz é onde o Chromium escreve `DevToolsActivePort`; o perfil
-/// (`Default` etc.) entra por `--profile-directory`.
+/// (`Default` etc.) entra por `--profile-directory`. O Opera (GX) guarda o
+/// perfil em `%APPDATA%` (Roaming), ao contrário dos outros vendors — apontar
+/// para `%LOCALAPPDATA%\OPR\...` criava um perfil fantasma sem as sessões do
+/// utilizador (o browser do dono abre na verdade em `Opera Software`).
 #[cfg(windows)]
-fn vendor_user_data_dir(local_app_data: &Path, exe: &Path) -> Option<PathBuf> {
+fn vendor_user_data_dir(
+    local_app_data: &Path,
+    roaming_app_data: &Path,
+    exe: &Path,
+) -> Option<PathBuf> {
     let name = exe.file_name()?.to_string_lossy().to_lowercase();
     let exe_str = exe.to_string_lossy().to_lowercase();
 
@@ -257,11 +290,11 @@ fn vendor_user_data_dir(local_app_data: &Path, exe: &Path) -> Option<PathBuf> {
     } else if (name == "launcher.exe" || name == "opera.exe")
         && (exe_str.contains("operagx") || exe_str.contains("opera gx"))
     {
-        // Opera GX: raiz do User Data — `Default` entra em profile_directory.
-        // (Antes devolvia `OPR\Opera GX\Default` e o join com `Default`
-        // criava `...\Default\Default`, que não existe: a cópia do perfil
-        // real do Opera GX nunca funcionou — sessões perdidas no lançamento.)
-        "OPR\\Opera GX"
+        // Opera GX: raiz do User Data em %APPDATA% (Roaming) — `Default` entra
+        // em profile_directory. (Antes devolvia `OPR\Opera GX` em
+        // %LOCALAPPDATA%, caminho que o Opera GX não usa: a app criava um
+        // perfil fantasma sem as sessões do utilizador.)
+        return Some(roaming_app_data.join("Opera Software\\Opera GX Stable"));
     } else {
         return None;
     };
@@ -271,11 +304,16 @@ fn vendor_user_data_dir(local_app_data: &Path, exe: &Path) -> Option<PathBuf> {
 /// Raiz do User Data real do browser detectado (perfil com as sessões).
 fn real_user_data_root(exe: &Path) -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
-    vendor_user_data_dir(&local, exe)
+    let roaming = std::env::var_os("APPDATA").map(PathBuf::from)?;
+    vendor_user_data_dir(&local, &roaming, exe)
 }
 
 #[cfg(not(windows))]
-fn vendor_user_data_dir(_local_app_data: &Path, _exe: &Path) -> Option<PathBuf> {
+fn vendor_user_data_dir(
+    _local_app_data: &Path,
+    _roaming_app_data: &Path,
+    _exe: &Path,
+) -> Option<PathBuf> {
     None
 }
 
@@ -285,7 +323,8 @@ pub fn real_profile_dir(config: &Config) -> Option<PathBuf> {
     let exe = detect_browser(&config.browser_path).ok()?;
     let exe = PathBuf::from(exe);
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
-    let user_data = vendor_user_data_dir(&local_app_data, &exe)?;
+    let roaming_app_data = std::env::var_os("APPDATA").map(PathBuf::from)?;
+    let user_data = vendor_user_data_dir(&local_app_data, &roaming_app_data, &exe)?;
     let profile_directory = if config.profile_directory.trim().is_empty() {
         "Default"
     } else {
@@ -516,7 +555,10 @@ pub fn take_over_browser(config: &Config) -> Result<()> {
         let pid = process_holding_profile(&udd).context(
             "não encontrei o processo do browser a usar o perfil (Restart Manager)",
         )?;
-        std::process::Command::new("taskkill")
+        let mut taskkill = no_window("taskkill");
+        taskkill.stdout(std::process::Stdio::null());
+        taskkill.stderr(std::process::Stdio::null());
+        taskkill
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .status()
             .context("falha ao executar taskkill")?;
@@ -591,7 +633,13 @@ fn launch_and_discover(config: &Config, locale: &str) -> Result<String> {
 
     // Sem job object e sem guarda do `Child`: o browser lançado é o browser do
     // utilizador e sobrevive ao fim da app (a app nunca o fecha nem o mata).
-    let _ = std::process::Command::new(&exe)
+    // Sem janela/stdout/stderr: o exe do browser é GUI e não abre consola, mas
+    // o mesmo ajudante dos `reg`/`taskkill` garante que nenhum launcher
+    // faça piscar um terminal.
+    let mut launch = no_window(&exe);
+    launch.stdout(std::process::Stdio::null());
+    launch.stderr(std::process::Stdio::null());
+    let _ = launch
         .arg(format!("--user-data-dir={}", udd.display()))
         .arg(format!("--profile-directory={profile_dir}"))
         .arg("--remote-debugging-port=0")
@@ -653,6 +701,13 @@ fn parse_devtools_port_file(content: &str) -> Option<(u16, String)> {
 
 /// Handshake CDP numa porta local: devolve a `webSocketDebuggerUrl` se houver
 /// um browser vivo a escutar (instância persistente re-anexável).
+///
+/// A resposta vem emoldurada por `Content-Length` e o servidor do browser NÃO
+/// fecha a ligação (ignora `Connection: close`): ler até ao EOF — como se
+/// fazia — nunca acabava e estourava sempre no timeout de 5s, pelo que o
+/// probe falhava mesmo com o browser a escutar. Esse falhare fazia a app
+/// desistir do browser (o dono via o browser abrir em `about:blank` e a
+/// automação nunca arrancar). Lê-se até ao corpo completo, não até ao EOF.
 fn probe_cdp_port(port: u16) -> Option<String> {
     use std::io::{Read, Write};
     let addr = format!("127.0.0.1:{port}");
@@ -664,9 +719,34 @@ fn probe_cdp_port(port: u16) -> Option<String> {
                 .as_bytes(),
         )
         .ok()?;
-    let mut buf = String::new();
-    stream.read_to_string(&mut buf).ok()?;
-    let body = buf.split("\r\n\r\n").nth(1)?;
+
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 2048];
+    loop {
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..end]);
+            let content_length = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse::<usize>().ok());
+            if let Some(len) = content_length {
+                if buf.len() >= end + 4 + len {
+                    let body = String::from_utf8_lossy(&buf[end + 4..end + 4 + len]);
+                    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+                    return v["webSocketDebuggerUrl"].as_str().map(str::to_string);
+                }
+            }
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break, // ligação fechada: resposta sem Content-Length
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => return None, // timeout: nada a ouvir nesta porta
+        }
+    }
+    // Sem Content-Length a resposta vem até ao fecho da ligação.
+    let body = String::from_utf8_lossy(&buf);
+    let body = body.split("\r\n\r\n").nth(1)?;
     let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
     v["webSocketDebuggerUrl"].as_str().map(str::to_string)
 }
@@ -985,6 +1065,39 @@ mod tests {
         );
     }
 
+    /// O servidor CDP do browser responde com `Content-Length` e NÃO fecha a
+    /// ligação (ignora `Connection: close`): o probe tem de ler o corpo
+    /// completo sem esperar pelo EOF — era exatamente isto que estourava no
+    /// timeout e fazia a app desistir do browser (dono via `about:blank`).
+    #[test]
+    fn probe_cdp_port_reads_content_length_without_close() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body =
+                    r#"{"Browser":"Brave/136","webSocketDebuggerUrl":"ws://127.0.0.1:9/dev/browser/xyz"}"#;
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                // Ligação mantida aberta (como o browser real): o probe não
+                // pode depender do fecho para saber que a resposta acabou.
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        });
+        assert_eq!(
+            probe_cdp_port(port).as_deref(),
+            Some("ws://127.0.0.1:9/dev/browser/xyz")
+        );
+    }
+
     /// O Restart Manager devolve o PID de quem detém o lockfile em exclusivo
     /// (aqui, o próprio processo de teste — determinístico).
     #[test]
@@ -1033,32 +1146,38 @@ mod tests {
     #[test]
     fn vendor_user_data_dir_maps_known_browsers() {
         let local = Path::new(r"C:\Users\u\AppData\Local");
+        let roaming = Path::new(r"C:\Users\u\AppData\Roaming");
         let brave = vendor_user_data_dir(
             local,
+            roaming,
             Path::new(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
         )
         .unwrap();
         assert!(brave.ends_with(r"BraveSoftware\Brave-Browser\User Data"));
         let edge = vendor_user_data_dir(
             local,
+            roaming,
             Path::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
         )
         .unwrap();
         assert!(edge.ends_with(r"Microsoft\Edge\User Data"));
         let chrome = vendor_user_data_dir(
             local,
+            roaming,
             Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
         )
         .unwrap();
         assert!(chrome.ends_with(r"Google\Chrome\User Data"));
-        // Opera GX: raiz do User Data (o Default entra em profile_directory).
+        // Opera GX: raiz do User Data em %APPDATA% (o Default entra em
+        // profile_directory) — não em %LOCALAPPDATA%\OPR.
         let opera = vendor_user_data_dir(
             local,
+            roaming,
             Path::new(r"C:\Users\u\AppData\Local\Programs\Opera GX\opera.exe"),
         )
         .unwrap();
-        assert_eq!(opera, local.join(r"OPR\Opera GX"));
-        assert!(vendor_user_data_dir(local, Path::new(r"C:\tools\outro.exe")).is_none());
+        assert_eq!(opera, roaming.join(r"Opera Software\Opera GX Stable"));
+        assert!(vendor_user_data_dir(local, roaming, Path::new(r"C:\tools\outro.exe")).is_none());
     }
 
     #[test]

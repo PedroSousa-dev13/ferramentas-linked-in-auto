@@ -102,8 +102,12 @@ export function init() {
       toast(translate(snapshot.lang, 'toast.pending.new'))
       void refresh()
     })
-    void onRunFinished(() => {
-      set({ running: false, runStatus: 'idle' })
+    // O run termina com um estado ("Concluído", "Erro ao abrir o navegador",
+    // "Login não detetado"…): mostrar no toast em vez de um `idle` mudo — o
+    // dono tinha de abrir a Fila para perceber que o run falhara.
+    void onRunFinished((status) => {
+      set({ running: false })
+      if (status) toast(status)
       void refresh()
     })
   }

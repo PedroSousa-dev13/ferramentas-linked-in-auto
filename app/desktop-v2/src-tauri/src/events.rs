@@ -2,7 +2,9 @@
 //!
 //! O `Log` é agregado (até 20 linhas ou ~100 ms) para não inundar a UI com
 //! `emit`s; os restantes eventos passam de imediato. `Finished` fecha a
-//! bridge e limpa o estado `running`.
+//! bridge, limpa o estado `running` e leva o último estado do run no próprio
+//! evento — a UI mostra-o em vez de um `idle` mudo que engolia erros como
+//! "Erro ao abrir o navegador".
 
 use linkedin_auto_apply::events::UiEvent;
 use linkedin_auto_apply::pending::PendingQuestion;
@@ -20,11 +22,12 @@ pub fn pump(app: AppHandle, running: Arc<AtomicBool>, mut rx: mpsc::UnboundedRec
     tauri::async_runtime::spawn(async move {
         let mut buffer: Vec<String> = Vec::new();
         let mut flush_at: Option<tokio::time::Instant> = None;
+        let mut last_status = String::new();
 
         loop {
             if buffer.is_empty() {
                 let Some(event) = rx.recv().await else { break };
-                if handle(event, &app, &running, &mut buffer, &mut flush_at) {
+                if handle(event, &app, &running, &mut buffer, &mut flush_at, &mut last_status) {
                     break;
                 }
                 continue;
@@ -36,7 +39,7 @@ pub fn pump(app: AppHandle, running: Arc<AtomicBool>, mut rx: mpsc::UnboundedRec
             tokio::select! {
                 event = rx.recv() => match event {
                     Some(event) => {
-                        if handle(event, &app, &running, &mut buffer, &mut flush_at) {
+                        if handle(event, &app, &running, &mut buffer, &mut flush_at, &mut last_status) {
                             break;
                         }
                     }
@@ -56,6 +59,7 @@ fn handle(
     running: &Arc<AtomicBool>,
     buffer: &mut Vec<String>,
     flush_at: &mut Option<tokio::time::Instant>,
+    last_status: &mut String,
 ) -> bool {
     match event {
         UiEvent::Log(line) => {
@@ -68,6 +72,7 @@ fn handle(
             false
         }
         UiEvent::Status(status) => {
+            *last_status = status.clone();
             let _ = app.emit("run-status", json!({ "status": status }));
             false
         }
@@ -85,8 +90,7 @@ fn handle(
         }
         UiEvent::Finished => {
             running.store(false, Ordering::Relaxed);
-            let _ = app.emit("run-status", json!({ "status": "idle" }));
-            let _ = app.emit("run-finished", json!({}));
+            let _ = app.emit("run-finished", json!({ "status": last_status.as_str() }));
             true
         }
     }

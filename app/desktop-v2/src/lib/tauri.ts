@@ -220,5 +220,5 @@ export const onSentCount = (cb: (count: number) => void): Promise<UnlistenFn> =>
 export const onPendingQuestion = (cb: (q: PendingQuestion) => void): Promise<UnlistenFn> =>
   listen<PendingQuestion>('pending-question', (e) => cb(e.payload))
 
-export const onRunFinished = (cb: () => void): Promise<UnlistenFn> =>
-  listen('run-finished', () => cb())
+export const onRunFinished = (cb: (status: string) => void): Promise<UnlistenFn> =>
+  listen<{ status?: string }>('run-finished', (e) => cb(e.payload?.status ?? ''))
