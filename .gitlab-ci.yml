@@ -1,0 +1,16 @@
+image: rust:1-bookworm
+
+stages:
+  - quality
+
+variables:
+  CARGO_TERM_COLOR: always
+
+rust-fmt:
+  stage: quality
+  allow_failure: true
+  script:
+    - rustup component add rustfmt
+    - cargo fmt --manifest-path app/linkedin-auto-apply/Cargo.toml --all --check
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
